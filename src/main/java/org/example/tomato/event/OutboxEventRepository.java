@@ -1,5 +1,6 @@
 package org.example.tomato.event;
 
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -10,15 +11,33 @@ import java.util.List;
 
 public interface OutboxEventRepository extends JpaRepository<OutboxEvent, Long> {
 
-    @Query(value = """
-            SELECT * FROM outbox_events
-            WHERE (status = 'PENDING' AND available_at <= :now)
-               OR (status = 'PROCESSING' AND lease_until <= :now)
-            ORDER BY id ASC
-            LIMIT :limit
-            FOR UPDATE SKIP LOCKED
-            """, nativeQuery = true)
-    List<OutboxEvent> lockClaimableEvents(@Param("now") Instant now, @Param("limit") int limit);
+    /**
+     * TiDB- and MySQL-compatible candidate lookup (avoids FOR UPDATE SKIP LOCKED which TiDB does not support).
+     * Concurrent relay instances race safely via the atomic claimEvent() conditional UPDATE.
+     */
+    @Query("""
+            SELECT e.id FROM OutboxEvent e
+            WHERE (e.status = 'PENDING' AND e.availableAt <= :now)
+               OR (e.status = 'PROCESSING' AND e.leaseUntil <= :now)
+            ORDER BY e.id ASC
+            """)
+    List<Long> findClaimableEventIds(@Param("now") Instant now, Pageable pageable);
+
+    @Modifying
+    @Query("""
+            UPDATE OutboxEvent e
+            SET e.status = 'PROCESSING',
+                e.claimToken = :claimToken,
+                e.leaseUntil = :leaseUntil,
+                e.attempts = e.attempts + 1
+            WHERE e.id = :id
+              AND ((e.status = 'PENDING' AND e.availableAt <= :now)
+                   OR (e.status = 'PROCESSING' AND e.leaseUntil <= :now))
+            """)
+    int claimEvent(@Param("id") Long id,
+                   @Param("claimToken") String claimToken,
+                   @Param("leaseUntil") Instant leaseUntil,
+                   @Param("now") Instant now);
 
     @Modifying
     @Query("""

@@ -3,6 +3,7 @@ package org.example.tomato.event;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.example.tomato.common.config.TomatoProperties;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -70,24 +71,25 @@ public class OutboxRelay {
     private List<ClaimedEvent> claimBatch() {
         List<ClaimedEvent> result = transactionTemplate.execute(status -> {
             Instant now = Instant.now();
-            List<OutboxEvent> rows = outboxEventRepository.lockClaimableEvents(now, BATCH_SIZE);
-            if (rows.isEmpty()) {
+            List<Long> candidateIds = outboxEventRepository.findClaimableEventIds(now, PageRequest.of(0, BATCH_SIZE));
+            if (candidateIds.isEmpty()) {
                 return List.of();
             }
             Instant leaseUntil = now.plusSeconds(LEASE_SECONDS);
-            return rows.stream().map(e -> {
+            List<ClaimedEvent> claimed = new java.util.ArrayList<>();
+            for (Long id : candidateIds) {
                 String token = UUID.randomUUID().toString();
-                e.setStatus(OutboxStatus.PROCESSING);
-                e.setClaimToken(token);
-                e.setLeaseUntil(leaseUntil);
-                e.setAttempts(e.getAttempts() + 1);
-                outboxEventRepository.save(e);
-                return new ClaimedEvent(
-                        e.getId(), e.getEventId(), e.getEventType(),
-                        e.getAggregateType(), e.getAggregateId(), e.getPayload(),
-                        token, e.getAttempts()
-                );
-            }).toList();
+                // Atomic conditional claim works identically on MySQL 8 AND TiDB Serverless
+                int updated = outboxEventRepository.claimEvent(id, token, leaseUntil, now);
+                if (updated == 1) {
+                    outboxEventRepository.findById(id).ifPresent(e -> claimed.add(new ClaimedEvent(
+                            e.getId(), e.getEventId(), e.getEventType(),
+                            e.getAggregateType(), e.getAggregateId(), e.getPayload(),
+                            token, e.getAttempts()
+                    )));
+                }
+            }
+            return claimed;
         });
         return result == null ? List.of() : result;
     }
