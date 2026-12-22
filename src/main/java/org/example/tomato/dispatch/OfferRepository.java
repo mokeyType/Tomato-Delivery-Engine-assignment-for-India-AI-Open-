@@ -1,0 +1,62 @@
+package org.example.tomato.dispatch;
+
+import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+
+public interface OfferRepository extends JpaRepository<Offer, Long> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT o FROM Offer o WHERE o.id = :id")
+    Optional<Offer> findByIdForUpdate(@Param("id") Long id);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT o FROM Offer o WHERE o.orderId = :orderId AND o.status = 'PENDING'")
+    Optional<Offer> findPendingByOrderIdForUpdate(@Param("orderId") Long orderId);
+
+    Optional<Offer> findByOrderIdAndStatus(Long orderId, OfferStatus status);
+
+    @Query("""
+            SELECT o FROM Offer o
+            WHERE o.riderId = :riderId
+              AND o.status = 'PENDING'
+              AND o.expiresAt > :now
+            ORDER BY o.createdAt ASC, o.id ASC
+            """)
+    List<Offer> findActivePendingByRiderId(@Param("riderId") Long riderId, @Param("now") Instant now);
+
+    @Query("""
+            SELECT o.id, o.orderId FROM Offer o
+            WHERE o.status = 'PENDING'
+              AND o.expiresAt <= :now
+            ORDER BY o.expiresAt ASC, o.id ASC
+            """)
+    List<Object[]> findDueExpiredOffers(@Param("now") Instant now, Pageable pageable);
+
+    @Query("""
+            SELECT o.id, o.orderId FROM Offer o
+            WHERE o.riderId = :riderId
+              AND o.status = 'PENDING'
+            """)
+    List<Object[]> findPendingOfferIdsByRiderId(@Param("riderId") Long riderId);
+
+    @Query("""
+            SELECT DISTINCT o.riderId FROM Offer o
+            WHERE o.orderId = :orderId
+              AND o.status IN ('EXPIRED', 'CANCELLED')
+              AND o.createdAt >= :since
+            """)
+    Set<Long> findRecentlyAttemptedRiderIds(@Param("orderId") Long orderId, @Param("since") Instant since);
+
+    boolean existsByOrderIdAndStatus(Long orderId, OfferStatus status);
+
+    List<Offer> findByOrderIdOrderByCreatedAtDesc(Long orderId);
+}

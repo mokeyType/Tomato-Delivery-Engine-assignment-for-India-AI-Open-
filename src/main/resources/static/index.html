@@ -1,0 +1,985 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tomato — Live Delivery Demo</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --surface: #121826;
+      --surface-2: #182133;
+      --border: #253047;
+      --text: #e6ecf5;
+      --muted: #8fa0bc;
+      --accent: #ef4444;
+      --accent-hover: #dc2626;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --blue: #3b82f6;
+      --purple: #a855f7;
+      --cyan: #06b6d4;
+      --pink: #ec4899;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: radial-gradient(circle at top right, #1e1624 0%, var(--bg) 42%);
+      color: var(--text);
+      line-height: 1.45;
+      min-height: 100vh;
+    }
+    .container { max-width: 1280px; margin: 0 auto; padding: 24px 20px 48px; }
+
+    /* Custom visible scrollbars */
+    .scroll-area::-webkit-scrollbar { width: 8px; }
+    .scroll-area::-webkit-scrollbar-track { background: #0e1420; border-radius: 8px; }
+    .scroll-area::-webkit-scrollbar-thumb { background: #334155; border-radius: 8px; }
+    .scroll-area::-webkit-scrollbar-thumb:hover { background: #475569; }
+    .scroll-area { scrollbar-width: thin; scrollbar-color: #334155 #0e1420; }
+
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 16px; margin-bottom: 18px; border-bottom: 1px solid var(--border); padding-bottom: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 42px; height: 42px; border-radius: 12px;
+      background: linear-gradient(135deg, #ef4444, #f97316);
+      display: grid; place-items: center; font-weight: 800; font-size: 20px; color: #fff;
+    }
+    .brand h1 { font-size: 21px; font-weight: 700; letter-spacing: -0.02em; }
+    .brand p { font-size: 13px; color: var(--muted); }
+    .nav-links { display: flex; gap: 10px; flex-wrap: wrap; }
+    .nav-links a {
+      text-decoration: none; color: var(--text); font-size: 13px; font-weight: 500;
+      padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface);
+      transition: border-color 0.15s;
+    }
+    .nav-links a:hover { border-color: var(--accent); }
+
+    .hero {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+      padding: 20px 24px; margin-bottom: 16px;
+    }
+    .hero-badge {
+      display: inline-block; font-size: 11px; font-weight: 600; text-transform: uppercase;
+      letter-spacing: 0.06em; color: #fca5a5; background: rgba(239,68,68,0.14);
+      border: 1px solid rgba(239,68,68,0.3); padding: 4px 10px; border-radius: 999px; margin-bottom: 10px;
+    }
+    .hero h2 { font-size: 22px; margin-bottom: 6px; letter-spacing: -0.02em; }
+    .hero p { color: var(--muted); max-width: 900px; font-size: 14px; margin-bottom: 14px; }
+
+    /* Plain-English Journey Legend */
+    .journey {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      gap: 8px; margin-bottom: 18px;
+    }
+    .j-step {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px;
+      padding: 8px 10px; font-size: 11.5px;
+    }
+    .j-step .num {
+      display: inline-flex; width: 18px; height: 18px; border-radius: 50%;
+      align-items: center; justify-content: center; font-size: 10px; font-weight: 700;
+      margin-right: 5px; color: #fff;
+    }
+    .j-step strong { color: var(--text); font-size: 12px; }
+    .j-step small { display: block; color: var(--muted); margin-top: 2px; font-size: 10.5px; }
+
+    .controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .field input {
+      width: 110px; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--text); font-size: 14px;
+    }
+    button.run-btn {
+      background: var(--accent); color: #fff; border: none; border-radius: 10px;
+      padding: 11px 22px; font-size: 14px; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 8px; transition: background 0.15s, opacity 0.15s;
+    }
+    button.run-btn:hover:not(:disabled) { background: var(--accent-hover); }
+    button.run-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .status-note { font-size: 12.5px; color: var(--muted); margin-top: 10px; }
+    .status-note.warn { color: #fbbf24; }
+    .status-note.ok { color: #4ade80; }
+
+    .kpis {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(126px, 1fr));
+      gap: 10px; margin-bottom: 16px;
+    }
+    .kpi {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px;
+    }
+    .kpi .label { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .kpi .val { font-size: 22px; font-weight: 700; margin-top: 3px; font-variant-numeric: tabular-nums; }
+    .kpi .val.green { color: var(--green); }
+    .kpi .val.red { color: var(--accent); }
+    .kpi .val.blue { color: var(--blue); }
+
+    .grid {
+      display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; align-items: stretch;
+    }
+    @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
+
+    .panel {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      padding: 16px; display: flex; flex-direction: column; height: 680px;
+    }
+    .panel-header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 8px; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border);
+    }
+    .panel-header h3 {
+      font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text);
+      display: flex; align-items: center; gap: 8px;
+    }
+    .count-chip {
+      font-size: 11px; font-weight: 600; background: var(--surface-2); border: 1px solid var(--border);
+      color: var(--muted); padding: 2px 8px; border-radius: 999px; font-variant-numeric: tabular-nums;
+    }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .pill-btn {
+      background: var(--surface-2); color: var(--muted); border: 1px solid var(--border);
+      border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;
+    }
+    .pill-btn.active { background: rgba(239,68,68,0.18); color: #fca5a5; border-color: rgba(239,68,68,0.45); }
+    .search-box {
+      background: var(--bg); border: 1px solid var(--border); color: var(--text);
+      border-radius: 8px; padding: 5px 9px; font-size: 12px; width: 125px;
+    }
+    .auto-toggle {
+      display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); cursor: pointer;
+    }
+
+    /* Scrollable order cards container */
+    .orders-list {
+      flex: 1; overflow-y: auto; padding-right: 6px;
+      display: flex; flex-direction: column; gap: 10px; min-height: 0;
+    }
+    .order-card {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px 14px; transition: border-color 0.2s; flex-shrink: 0;
+    }
+    .order-card.delivered { border-color: rgba(34,197,94,0.45); }
+    .order-card.cancelled { border-color: rgba(239,68,68,0.5); opacity: 0.9; }
+    .order-card.hidden { display: none; }
+    .order-top {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px;
+    }
+    .order-id { font-weight: 700; font-size: 14px; }
+    .order-summary { font-size: 12.5px; color: #cbd5e1; margin-bottom: 8px; }
+    .stage-pill {
+      font-size: 10.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
+      letter-spacing: 0.03em; font-family: ui-monospace, monospace; white-space: nowrap;
+    }
+    .stage-PLACED    { background: rgba(148,163,184,0.2); color: #e2e8f0; }
+    .stage-PAID      { background: rgba(168,85,247,0.22); color: #d8b4fe; }
+    .stage-ACCEPTED  { background: rgba(236,72,153,0.2);  color: #f9a8d4; }
+    .stage-READY     { background: rgba(245,158,11,0.2);  color: #fcd34d; }
+    .stage-OFFERED   { background: rgba(249,115,22,0.22); color: #fdba74; }
+    .stage-ASSIGNED  { background: rgba(6,182,212,0.22);  color: #67e8f9; }
+    .stage-PICKED_UP, .stage-IN_TRANSIT { background: rgba(59,130,246,0.24); color: #93c5fd; }
+    .stage-DELIVERED { background: rgba(34,197,94,0.22);  color: #86efac; }
+    .stage-CANCELLED { background: rgba(239,68,68,0.24);  color: #fca5a5; }
+    .stage-ERROR     { background: rgba(239,68,68,0.25);  color: #fca5a5; }
+    .stage-INFO      { background: rgba(59,130,246,0.16); color: #93c5fd; }
+    .stage-OK        { background: rgba(34,197,94,0.2);   color: #86efac; }
+
+    /* Labeled 8-step mini tracker */
+    .steps-bar {
+      display: grid; grid-template-columns: repeat(8, 1fr); gap: 3px; margin-bottom: 8px;
+    }
+    .step-col { display: flex; flex-direction: column; gap: 3px; }
+    .step-bar { height: 6px; border-radius: 999px; background: #263249; transition: background 0.25s; }
+    .step-bar.done { background: var(--blue); }
+    .step-bar.current { background: var(--amber); }
+    .step-bar.complete { background: var(--green); }
+    .step-lbl { font-size: 9px; text-align: center; color: #64748b; white-space: nowrap; overflow: hidden; }
+    .step-lbl.active { color: var(--text); font-weight: 600; }
+
+    .order-meta {
+      display: flex; flex-wrap: wrap; gap: 12px; font-size: 11.5px; color: var(--muted);
+    }
+    .order-meta strong { color: var(--text); font-weight: 500; }
+
+    /* Scrollable right live timeline */
+    .log-box {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+      padding: 10px; overflow-y: auto; flex: 1; min-height: 0;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .event-row {
+      display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px;
+      border-radius: 8px; background: #101622; border-left: 3px solid #334155;
+      font-size: 12px; line-height: 1.35; flex-shrink: 0;
+    }
+    .event-row.hidden { display: none; }
+    .event-row.ev-PLACED    { border-left-color: #94a3b8; }
+    .event-row.ev-PAID      { border-left-color: var(--purple); }
+    .event-row.ev-ACCEPTED  { border-left-color: var(--pink); }
+    .event-row.ev-READY     { border-left-color: var(--amber); }
+    .event-row.ev-OFFERED   { border-left-color: #f97316; }
+    .event-row.ev-ASSIGNED  { border-left-color: var(--cyan); }
+    .event-row.ev-PICKED_UP { border-left-color: var(--blue); }
+    .event-row.ev-DELIVERED { border-left-color: var(--green); }
+    .event-row.ev-CANCELLED { border-left-color: var(--accent); }
+    .event-row.ev-OK        { border-left-color: var(--green); }
+    .event-row.ev-ERROR     { border-left-color: var(--accent); }
+
+    .toggles { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; font-size: 12.5px; color: #cbd5e1; }
+    .toggles label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+
+    /* Live Surge & Verification Strip */
+    .surge-bar {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      padding: 14px 18px; margin-bottom: 14px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px;
+    }
+    .surge-left { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .surge-badge {
+      font-size: 11px; font-weight: 800; padding: 4px 11px; border-radius: 999px;
+      letter-spacing: 0.06em; font-family: ui-monospace, monospace;
+      background: rgba(34,197,94,0.18); color: #86efac; border: 1px solid rgba(34,197,94,0.35);
+    }
+    .surge-badge.MODERATE { background: rgba(245,158,11,0.2); color: #fcd34d; border-color: rgba(245,158,11,0.4); }
+    .surge-badge.HIGH { background: rgba(239,68,68,0.22); color: #fca5a5; border-color: rgba(239,68,68,0.45); }
+    .surge-metrics { display: flex; flex-wrap: wrap; gap: 16px; font-size: 12.5px; color: var(--muted); }
+    .surge-metrics strong { color: var(--text); font-variant-numeric: tabular-nums; }
+
+    .checks-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 10px; margin-bottom: 16px;
+    }
+    .check-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px;
+      font-size: 12px;
+    }
+    .check-card.pass { border-color: rgba(34,197,94,0.45); }
+    .check-card.fail { border-color: rgba(239,68,68,0.5); }
+    .check-card .ck-title { font-weight: 700; color: var(--text); display: flex; justify-content: space-between; gap: 8px; }
+    .check-card .ck-status { font-family: ui-monospace, monospace; font-size: 10.5px; }
+    .check-card .ck-status.pass { color: var(--green); }
+    .check-card .ck-status.fail { color: var(--accent); }
+    .check-card .ck-detail { color: var(--muted); margin-top: 4px; line-height: 1.35; }
+    .ai-box {
+      background: var(--surface); border: 1px solid rgba(59,130,246,0.35); border-radius: 12px;
+      padding: 13px 16px; margin-bottom: 16px; font-size: 13px;
+    }
+    .ai-box-head {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+      margin-bottom: 6px; font-size: 11.5px; color: #93c5fd; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+    }
+    .ai-box-answer { color: #e2e8f0; line-height: 1.45; }
+
+    /* Live Swiggy/Zomato-style Tracking Map */
+    .map-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      padding: 16px; margin-bottom: 16px;
+    }
+    .map-header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 10px; margin-bottom: 12px;
+    }
+    .map-header h3 {
+      font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text);
+      display: flex; align-items: center; gap: 8px;
+    }
+    .map-wrap { position: relative; border-radius: 12px; overflow: hidden; border: 1px solid var(--border); }
+    #liveMap { width: 100%; height: 390px; background: #0f172a; }
+    #liveMap .leaflet-tile-pane { filter: brightness(0.75) invert(1) contrast(2.2) hue-rotate(200deg) saturate(0.35) brightness(0.72); }
+    .map-overlay {
+      position: absolute; bottom: 12px; left: 12px; z-index: 500;
+      background: rgba(11, 15, 23, 0.9); border: 1px solid var(--border);
+      backdrop-filter: blur(8px); border-radius: 10px; padding: 10px 14px;
+      font-size: 12px; color: var(--text); min-width: 240px; max-width: 340px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    }
+    .map-overlay .mo-title { font-weight: 700; font-size: 13px; margin-bottom: 3px; display: flex; justify-content: space-between; gap: 8px; }
+    .map-overlay .mo-sub { color: var(--muted); font-size: 11.5px; }
+    .map-legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); }
+    .map-pin {
+      display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
+      font-size: 16px; border: 2px solid #fff; box-shadow: 0 3px 10px rgba(0,0,0,0.5);
+    }
+    .map-pin.rest { background: #f97316; }
+    .map-pin.home { background: #22c55e; }
+    .map-pin.rider { background: #ef4444; width: 34px; height: 34px; font-size: 18px; transition: transform 0.3s; }
+    .order-card { cursor: pointer; }
+    .order-card.selected { border-color: #38bdf8; box-shadow: 0 0 0 1px rgba(56,189,248,0.4); }
+    .track-btn {
+      font-size: 10.5px; background: rgba(56,189,248,0.14); color: #7dd3fc;
+      border: 1px solid rgba(56,189,248,0.35); border-radius: 6px; padding: 2px 7px; cursor: pointer;
+    }
+    .event-row .ev-time {
+      color: #64748b; font-family: ui-monospace, monospace; font-size: 10.5px;
+      white-space: nowrap; margin-top: 2px;
+    }
+    .event-row .ev-tag {
+      font-size: 9.5px; font-weight: 700; padding: 2px 6px; border-radius: 5px;
+      font-family: ui-monospace, monospace; white-space: nowrap; margin-top: 1px;
+    }
+    .event-row .ev-msg { color: #e2e8f0; word-break: break-word; }
+
+    .empty-state { color: var(--muted); font-size: 13px; padding: 36px 12px; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="logo">T</div>
+        <div>
+          <h1>Tomato — Live Food Delivery Engine</h1>
+          <p>Visual live walkthrough · MySQL InnoDB · Redis GEO · Apache Kafka · Live SSE Tracking</p>
+        </div>
+      </div>
+      <nav class="nav-links">
+        <a href="/docs" target="_blank">Swagger API Docs (/docs)</a>
+        <a href="/health" target="_blank">Server Health</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <div class="hero-badge">Easy Visual Walkthrough</div>
+      <h2>Watch every order travel from "Customer Placed" to "Delivered" in real time.</h2>
+      <p>
+        This backend runs without a mobile app — clicking <strong>Run Live Demo</strong> simulates customers, payments, restaurants, and delivery partners calling the real APIs live.
+        Every step on the left updates as the order moves through the 8 phases below, and the right panel logs <strong>every single event</strong> in order (scroll both panels freely even for 100 orders).
+      </p>
+
+      <div class="journey">
+        <div class="j-step"><strong><span class="num" style="background:#64748b">1</span>Placed</strong><small>Customer orders food</small></div>
+        <div class="j-step"><strong><span class="num" style="background:#a855f7">2</span>Paid</strong><small>Payment verified</small></div>
+        <div class="j-step"><strong><span class="num" style="background:#ec4899">3</span>Preparing</strong><small>Restaurant accepts</small></div>
+        <div class="j-step"><strong><span class="num" style="background:#f59e0b">4</span>Food Ready</strong><small>Queued via Kafka</small></div>
+        <div class="j-step"><strong><span class="num" style="background:#f97316">5</span>Offered</strong><small>Sent to nearby rider</small></div>
+        <div class="j-step"><strong><span class="num" style="background:#06b6d4">6</span>Assigned</strong><small>Rider accepted job</small></div>
+        <div class="j-step"><strong><span class="num" style="background:#3b82f6">7</span>On the Way</strong><small>Live GPS & ETA</small></div>
+        <div class="j-step"><strong><span class="num" style="background:#22c55e">8</span>Delivered</strong><small>Rider slot freed</small></div>
+      </div>
+
+      <div class="controls">
+        <div class="field">
+          <label for="ordersInput">Orders</label>
+          <input id="ordersInput" type="number" min="1" value="10" />
+        </div>
+        <div class="field">
+          <label for="ridersInput">Riders</label>
+          <input id="ridersInput" type="number" min="1" value="5" />
+        </div>
+        <div class="field">
+          <label for="restaurantsInput">Restaurants</label>
+          <input id="restaurantsInput" type="number" min="1" value="3" />
+        </div>
+        <div class="field">
+          <label for="capInput">Max Orders / Rider</label>
+          <input id="capInput" type="number" min="1" value="2" />
+        </div>
+        <div class="field">
+          <label for="durationInput">Duration (s)</label>
+          <input id="durationInput" type="number" min="0" value="10" title="0 = burst mode; e.g. 120 = spread orders evenly over 2 minutes" />
+        </div>
+        <button id="runBtn" class="run-btn" onclick="startDemo()">▶ Run Live Demo</button>
+      </div>
+      <div class="toggles">
+        <label><input id="chkCancel" type="checkbox" checked /> Simulate cancellations (customer & restaurant)</label>
+        <label><input id="chkSec" type="checkbox" checked /> Test forged (401), replayed (409) webhooks & duplicate order retry</label>
+        <label><input id="chkAi" type="checkbox" checked /> Ask AI Support live (tool calling)</label>
+      </div>
+      <div id="statusNote" class="status-note">Checking demo availability...</div>
+    </section>
+
+    <!-- Live Surge Monitor -->
+    <section class="surge-bar">
+      <div class="surge-left">
+        <span style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--muted)">Live Surge Monitor</span>
+        <span id="surgeBadge" class="surge-badge">NORMAL</span>
+      </div>
+      <div class="surge-metrics">
+        <span>Waiting Orders: <strong id="sgWaiting">0</strong></span>
+        <span>Online Riders: <strong id="sgRiders">0</strong></span>
+        <span>Demand/Supply Ratio: <strong id="sgRatio">0.00×</strong></span>
+        <span>Search Radius: <strong id="sgRadius">2.0 km</strong></span>
+        <span>Batch Bonus: <strong id="sgBonus">0.5 km</strong></span>
+      </div>
+    </section>
+
+    <!-- Security & Edge-Case Verification Cards -->
+    <section class="checks-grid">
+      <div id="ck-idempotency_retry" class="check-card">
+        <div class="ck-title"><span>Idempotency Retry</span><span class="ck-status">PENDING</span></div>
+        <div class="ck-detail">Re-sends same Idempotency-Key and checks same order ID returns.</div>
+      </div>
+      <div id="ck-forged_webhook" class="check-card">
+        <div class="ck-title"><span>Forged Webhook</span><span class="ck-status">PENDING</span></div>
+        <div class="ck-detail">Sends invalid HMAC signature and expects HTTP 401.</div>
+      </div>
+      <div id="ck-replay_webhook" class="check-card">
+        <div class="ck-title"><span>Replayed Webhook</span><span class="ck-status">PENDING</span></div>
+        <div class="ck-detail">Re-sends already-processed event ID and expects HTTP 409.</div>
+      </div>
+    </section>
+
+    <!-- Live AI Support Card -->
+    <section id="aiBox" class="ai-box" style="display:none">
+      <div class="ai-box-head">
+        <span id="aiHead">AI Support (POST /api/support/ask)</span>
+        <span id="aiMeta" style="font-family:ui-monospace,monospace"></span>
+      </div>
+      <div id="aiAnswer" class="ai-box-answer"></div>
+    </section>
+
+    <section class="kpis">
+      <div class="kpi"><div class="label">Orders Placed</div><div id="kpiCreated" class="val">0</div></div>
+      <div class="kpi"><div class="label">Food Ready</div><div id="kpiReady" class="val">0</div></div>
+      <div class="kpi"><div class="label">Assigned to Rider</div><div id="kpiAccepted" class="val blue">0</div></div>
+      <div class="kpi"><div class="label">Delivered</div><div id="kpiDelivered" class="val green">0</div></div>
+      <div class="kpi"><div class="label">Cancelled</div><div id="kpiCancelled" class="val">0</div></div>
+      <div class="kpi"><div class="label">Avg Assign Time</div><div id="kpiLatency" class="val">—</div></div>
+      <div class="kpi"><div class="label">Double Assigns</div><div id="kpiDup" class="val green">0</div></div>
+      <div class="kpi"><div class="label">Overloaded Riders</div><div id="kpiCap" class="val green">0</div></div>
+      <div class="kpi"><div class="label">Errors</div><div id="kpiErr" class="val">0</div></div>
+    </section>
+
+    <!-- Live Swiggy/Zomato-style Tracking Map -->
+    <section class="map-card">
+      <div class="map-header">
+        <h3>Live Tracking Map <span id="mapFocusChip" class="count-chip">All Active Riders</span></h3>
+        <div class="toolbar">
+          <div class="map-legend">
+            <span>🍔 Restaurant</span>
+            <span>🛵 Delivery Partner</span>
+            <span>🏠 Customer</span>
+          </div>
+          <button class="pill-btn active" id="btnAllMap" onclick="focusOrderOnMap(null)">Show All</button>
+        </div>
+      </div>
+      <div class="map-wrap">
+        <div id="liveMap"></div>
+        <div id="mapOverlay" class="map-overlay">
+          <div class="mo-title"><span>Waiting for live demo...</span></div>
+          <div class="mo-sub">Click any order card below to track its rider live on the map with ETA.</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="grid">
+      <!-- LEFT: Scrollable live order cards -->
+      <div class="panel">
+        <div class="panel-header">
+          <h3>Live Orders <span id="ordersCountChip" class="count-chip">0</span></h3>
+          <div class="toolbar">
+            <input id="orderSearch" class="search-box" type="text" placeholder="Search Order #..." oninput="applyOrderFilters()" />
+            <button class="pill-btn active" data-of="ALL" onclick="setOrderFilter('ALL', this)">All</button>
+            <button class="pill-btn" data-of="ACTIVE" onclick="setOrderFilter('ACTIVE', this)">In Progress</button>
+            <button class="pill-btn" data-of="DELIVERED" onclick="setOrderFilter('DELIVERED', this)">Delivered</button>
+          </div>
+        </div>
+        <div id="ordersList" class="orders-list scroll-area">
+          <div class="empty-state">Click <strong>Run Live Demo</strong> to watch every order move through all 8 stages here.</div>
+        </div>
+      </div>
+
+      <!-- RIGHT: Scrollable full step-by-step timeline -->
+      <div class="panel">
+        <div class="panel-header">
+          <h3>Live Step-by-Step Timeline <span id="eventsCountChip" class="count-chip">0</span></h3>
+          <div class="toolbar">
+            <button class="pill-btn active" data-lf="ALL" onclick="setLogFilter('ALL', this)">All</button>
+            <button class="pill-btn" data-lf="ASSIGNED" onclick="setLogFilter('ASSIGNED', this)">Assigned</button>
+            <button class="pill-btn" data-lf="DELIVERED" onclick="setLogFilter('DELIVERED', this)">Delivered</button>
+            <button class="pill-btn" data-lf="ERROR" onclick="setLogFilter('ERROR', this)">Errors</button>
+            <label class="auto-toggle"><input id="autoScroll" type="checkbox" checked /> Auto-scroll</label>
+          </div>
+        </div>
+        <div id="logBox" class="log-box scroll-area">
+          <div class="empty-state">Every step — placed, paid, ready, offered, assigned to rider, picked up & delivered — appears here in real time.</div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const STAGES = [
+      { key: 'PLACED',    label: 'Placed' },
+      { key: 'PAID',      label: 'Paid' },
+      { key: 'ACCEPTED',  label: 'Prep' },
+      { key: 'READY',     label: 'Ready' },
+      { key: 'OFFERED',   label: 'Offer' },
+      { key: 'ASSIGNED',  label: 'Rider' },
+      { key: 'PICKED_UP', label: 'Way' },
+      { key: 'DELIVERED', label: 'Done' }
+    ];
+
+    const STAGE_FRIENDLY = {
+      PLACED:     'Order placed — waiting for payment',
+      PAID:       'Payment confirmed — notifying restaurant',
+      ACCEPTED:   'Restaurant accepted — preparing food',
+      READY:      'Food ready — finding the nearest free rider',
+      OFFERED:    'Ringing nearby delivery partner',
+      ASSIGNED:   'Delivery partner accepted — heading to pickup',
+      PICKED_UP:  'Food picked up — riding toward customer',
+      IN_TRANSIT: 'Rider on the way with live GPS tracking',
+      DELIVERED:  'Delivered successfully — rider free for next order',
+      CANCELLED:  'Order cancelled — closed safely (no rider dispatched)'
+    };
+
+    const STAGE_BADGE = {
+      PLACED: 'PLACED', PAID: 'PAID', ACCEPTED: 'PREP', READY: 'READY',
+      OFFERED: 'OFFERED', ASSIGNED: 'ASSIGNED', PICKED_UP: 'ON WAY',
+      IN_TRANSIT: 'ON WAY', DELIVERED: 'DELIVERED', CANCELLED: 'CANCELLED', ERROR: 'ERROR',
+      INFO: 'SYSTEM', OK: 'DONE'
+    };
+
+    const MAX_LOG_ROWS = 4000;
+    let eventSource = null;
+    const orderState = new Map();
+    let orderFilter = 'ALL';
+    let logFilter = 'ALL';
+    let eventCount = 0;
+
+    async function checkStatus() {
+      const note = document.getElementById('statusNote');
+      const btn = document.getElementById('runBtn');
+      try {
+        const res = await fetch('/api/demo/status');
+        const data = await res.json();
+        if (data.enabled) {
+          note.textContent = 'Ready — connected to live MySQL, Redis & Kafka (EVAL_ENABLED=true).';
+          note.className = 'status-note ok';
+          btn.disabled = false;
+        } else {
+          note.textContent = 'Demo disabled. Start the server with EVAL_ENABLED=true to run live.';
+          note.className = 'status-note warn';
+          btn.disabled = true;
+        }
+      } catch {
+        note.textContent = 'Could not reach /api/demo/status.';
+        note.className = 'status-note warn';
+      }
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function setOrderFilter(mode, el) {
+      orderFilter = mode;
+      document.querySelectorAll('[data-of]').forEach(b => b.classList.remove('active'));
+      el.classList.add('active');
+      applyOrderFilters();
+    }
+
+    function applyOrderFilters() {
+      const q = document.getElementById('orderSearch').value.trim();
+      for (const [id, data] of orderState.entries()) {
+        const card = document.getElementById('order-card-' + id);
+        if (!card) continue;
+        const matchSearch = !q || String(id).includes(q) || (data.rider_id && String(data.rider_id).includes(q));
+        const isDone = data.stage === 'DELIVERED';
+        const matchMode = orderFilter === 'ALL' || (orderFilter === 'DELIVERED' && isDone) || (orderFilter === 'ACTIVE' && !isDone);
+        card.classList.toggle('hidden', !(matchSearch && matchMode));
+      }
+    }
+
+    function setLogFilter(mode, el) {
+      logFilter = mode;
+      document.querySelectorAll('[data-lf]').forEach(b => b.classList.remove('active'));
+      el.classList.add('active');
+      document.querySelectorAll('#logBox .event-row').forEach(row => {
+        const st = row.dataset.stage || '';
+        const show = logFilter === 'ALL'
+          || (logFilter === 'ASSIGNED' && (st === 'OFFERED' || st === 'ASSIGNED' || st === 'PICKED_UP'))
+          || st === logFilter;
+        row.classList.toggle('hidden', !show);
+      });
+    }
+
+    function addEvent(stage, message) {
+      const box = document.getElementById('logBox');
+      if (eventCount === 0) box.innerHTML = '';
+      eventCount++;
+      document.getElementById('eventsCountChip').textContent = eventCount;
+
+      const row = document.createElement('div');
+      const normalized = stage || 'INFO';
+      row.className = 'event-row ev-' + normalized;
+      row.dataset.stage = normalized;
+
+      const show = logFilter === 'ALL'
+        || (logFilter === 'ASSIGNED' && (normalized === 'OFFERED' || normalized === 'ASSIGNED' || normalized === 'PICKED_UP'))
+        || normalized === logFilter;
+      if (!show) row.classList.add('hidden');
+
+      const ts = new Date().toLocaleTimeString();
+      const badge = STAGE_BADGE[normalized] || normalized;
+      row.innerHTML = `
+        <span class="ev-time">${ts}</span>
+        <span class="ev-tag stage-${normalized}">${escapeHtml(badge)}</span>
+        <span class="ev-msg">${escapeHtml(message)}</span>
+      `;
+      box.appendChild(row);
+      while (box.children.length > MAX_LOG_ROWS) {
+        box.removeChild(box.firstChild);
+      }
+      if (document.getElementById('autoScroll').checked) {
+        box.scrollTop = box.scrollHeight;
+      }
+    }
+
+    function renderOrder(evt) {
+      const list = document.getElementById('ordersList');
+      if (orderState.size === 0) list.innerHTML = '';
+      const prev = orderState.get(evt.order_id) || {};
+      const merged = { ...prev, ...evt };
+      orderState.set(evt.order_id, merged);
+
+      let card = document.getElementById('order-card-' + evt.order_id);
+      if (!card) {
+        card = document.createElement('div');
+        card.id = 'order-card-' + evt.order_id;
+        card.onclick = () => focusOrderOnMap(evt.order_id);
+        list.appendChild(card);
+      }
+      const isDone = merged.stage === 'DELIVERED';
+      const isCancelled = merged.stage === 'CANCELLED';
+      card.className = 'order-card'
+        + (isDone ? ' delivered' : '')
+        + (isCancelled ? ' cancelled' : '')
+        + (focusedOrderId === evt.order_id ? ' selected' : '');
+
+      const mappedKey = merged.stage === 'IN_TRANSIT' ? 'PICKED_UP' : merged.stage;
+      const stageIdx = Math.max(0, STAGES.findIndex(s => s.key === mappedKey));
+      const stepsHtml = STAGES.map((st, i) => {
+        let barCls = '';
+        if (isDone) barCls = 'complete';
+        else if (i < stageIdx) barCls = 'done';
+        else if (i === stageIdx) barCls = 'current';
+        const lblCls = i <= stageIdx ? 'active' : '';
+        return `<div class="step-col"><div class="step-bar ${barCls}"></div><div class="step-lbl ${lblCls}">${st.label}</div></div>`;
+      }).join('');
+
+      const riderText = merged.rider_id ? `Delivery Partner #${merged.rider_id}` : 'Waiting for rider';
+      const locText = (merged.lat != null && merged.lng != null)
+        ? `${Number(merged.lat).toFixed(4)}, ${Number(merged.lng).toFixed(4)}`
+        : '—';
+      const etaText = merged.eta_seconds != null ? `${merged.eta_seconds}s` : '—';
+      const humanText = STAGE_FRIENDLY[merged.stage] || merged.detail || '';
+      const badgeLabel = STAGE_BADGE[merged.stage] || merged.stage;
+
+      card.innerHTML = `
+        <div class="order-top">
+          <div class="order-id">Order #${merged.order_id}</div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <button class="track-btn" onclick="event.stopPropagation(); focusOrderOnMap(${merged.order_id})">📍 Track</button>
+            <span class="stage-pill stage-${merged.stage}">${badgeLabel}</span>
+          </div>
+        </div>
+        <div class="order-summary">${escapeHtml(humanText)}</div>
+        <div class="steps-bar">${stepsHtml}</div>
+        <div class="order-meta">
+          <span><strong>${riderText}</strong></span>
+          <span>GPS: <strong>${locText}</strong></span>
+          <span>ETA: <strong>${etaText}</strong></span>
+          <span>${escapeHtml(merged.detail || '')}</span>
+        </div>
+      `;
+
+      document.getElementById('ordersCountChip').textContent = orderState.size;
+      updateMapForOrder(merged);
+      applyOrderFilters();
+    }
+
+    function updateLiveCounts() {
+      let created = 0, ready = 0, accepted = 0, delivered = 0, cancelled = 0;
+      for (const o of orderState.values()) {
+        created++;
+        if (['READY','OFFERED','ASSIGNED','PICKED_UP','IN_TRANSIT','DELIVERED'].includes(o.stage)) ready++;
+        if (['ASSIGNED','PICKED_UP','IN_TRANSIT','DELIVERED'].includes(o.stage)) accepted++;
+        if (o.stage === 'DELIVERED') delivered++;
+        if (o.stage === 'CANCELLED') cancelled++;
+      }
+      document.getElementById('kpiCreated').textContent = created;
+      document.getElementById('kpiReady').textContent = ready;
+      document.getElementById('kpiAccepted').textContent = accepted;
+      document.getElementById('kpiDelivered').textContent = delivered;
+      document.getElementById('kpiCancelled').textContent = cancelled;
+    }
+
+    function updateSurge(s) {
+      const badge = document.getElementById('surgeBadge');
+      badge.textContent = s.surge_level;
+      badge.className = 'surge-badge ' + s.surge_level;
+      document.getElementById('sgWaiting').textContent = s.waiting_orders;
+      document.getElementById('sgRiders').textContent = s.online_riders;
+      document.getElementById('sgRatio').textContent = Number(s.surge_ratio).toFixed(2) + '×';
+      document.getElementById('sgRadius').textContent = Number(s.effective_radius_km).toFixed(1) + ' km';
+      document.getElementById('sgBonus').textContent = Number(s.effective_batch_bonus_km).toFixed(1) + ' km';
+    }
+
+    function updateCheckCard(c) {
+      const card = document.getElementById('ck-' + c.name);
+      if (!card) return;
+      card.className = 'check-card ' + (c.passed ? 'pass' : 'fail');
+      const st = card.querySelector('.ck-status');
+      st.textContent = c.passed ? 'PASS' : 'FAIL';
+      st.className = 'ck-status ' + (c.passed ? 'pass' : 'fail');
+      card.querySelector('.ck-detail').textContent = c.detail;
+    }
+
+    function resetCheckCards() {
+      ['idempotency_retry', 'forged_webhook', 'replay_webhook'].forEach(n => {
+        const card = document.getElementById('ck-' + n);
+        if (!card) return;
+        card.className = 'check-card';
+        const st = card.querySelector('.ck-status');
+        st.textContent = 'PENDING';
+        st.className = 'ck-status';
+      });
+      document.getElementById('aiBox').style.display = 'none';
+    }
+
+    function startDemo() {
+      if (eventSource) {
+        eventSource.close();
+        eventSource = null;
+      }
+      orderState.clear();
+      eventCount = 0;
+      resetCheckCards();
+      resetMap();
+      document.getElementById('ordersList').innerHTML = '';
+      document.getElementById('logBox').innerHTML = '';
+      document.getElementById('ordersCountChip').textContent = '0';
+      document.getElementById('eventsCountChip').textContent = '0';
+      document.getElementById('kpiLatency').textContent = '—';
+      document.getElementById('kpiDup').textContent = '0';
+      document.getElementById('kpiCap').textContent = '0';
+      document.getElementById('kpiErr').textContent = '0';
+      ['kpiCreated','kpiReady','kpiAccepted','kpiDelivered','kpiCancelled'].forEach(id => document.getElementById(id).textContent = '0');
+
+      const orders = Math.max(1, Number(document.getElementById('ordersInput').value) || 10);
+      const riders = Math.max(1, Number(document.getElementById('ridersInput').value) || 5);
+      const restaurants = Math.max(1, Number(document.getElementById('restaurantsInput').value) || 3);
+      const capacity = Math.max(1, Number(document.getElementById('capInput').value) || 2);
+      const durationSeconds = Math.max(0, Number(document.getElementById('durationInput').value) || 0);
+      const simCancel = document.getElementById('chkCancel').checked;
+      const simSec = document.getElementById('chkSec').checked;
+      const simAi = document.getElementById('chkAi').checked;
+
+      const btn = document.getElementById('runBtn');
+      btn.disabled = true;
+      btn.textContent = 'Running Live Demo...';
+
+      eventSource = new EventSource(`/api/demo/stream?orders=${orders}&riders=${riders}&restaurants=${restaurants}&capacity=${capacity}&durationSeconds=${durationSeconds}&simulateCancellations=${simCancel}&simulateSecurityChecks=${simSec}&simulateAiSupport=${simAi}`);
+
+      eventSource.addEventListener('surge_update', e => updateSurge(JSON.parse(e.data)));
+      eventSource.addEventListener('check_result', e => updateCheckCard(JSON.parse(e.data)));
+      eventSource.addEventListener('ai_support_result', e => {
+        const d = JSON.parse(e.data);
+        document.getElementById('aiBox').style.display = 'block';
+        document.getElementById('aiHead').textContent = `AI Support · Order #${d.order_id} · Delay: ${d.delay_reason}`;
+        document.getElementById('aiMeta').textContent = `source=${d.source} | tools=[${(d.tools_used || []).join(', ')}]`;
+        document.getElementById('aiAnswer').textContent = d.answer;
+      });
+
+      eventSource.addEventListener('log', e => {
+        const d = JSON.parse(e.data);
+        addEvent(d.level, d.message);
+      });
+
+      eventSource.addEventListener('order_update', e => {
+        const d = JSON.parse(e.data);
+        renderOrder(d);
+        updateLiveCounts();
+      });
+
+      eventSource.addEventListener('demo_completed', e => {
+        const s = JSON.parse(e.data);
+        document.getElementById('kpiCreated').textContent = s.created;
+        document.getElementById('kpiReady').textContent = s.ready;
+        document.getElementById('kpiAccepted').textContent = s.accepted;
+        document.getElementById('kpiDelivered').textContent = s.delivered;
+        document.getElementById('kpiCancelled').textContent = s.cancelled || 0;
+        document.getElementById('kpiLatency').textContent = s.avg_offer_ms + ' ms';
+        document.getElementById('kpiDup').textContent = s.duplicate_assignments;
+        document.getElementById('kpiDup').className = 'val ' + (s.duplicate_assignments === 0 ? 'green' : 'red');
+        document.getElementById('kpiCap').textContent = s.capacity_violations;
+        document.getElementById('kpiCap').className = 'val ' + (s.capacity_violations === 0 ? 'green' : 'red');
+        document.getElementById('kpiErr').textContent = s.errors;
+        document.getElementById('kpiErr').className = 'val ' + (s.errors === 0 ? 'green' : 'red');
+        eventSource.close();
+        btn.disabled = false;
+        btn.textContent = '▶ Run Live Demo';
+      });
+
+      eventSource.addEventListener('error', () => {
+        addEvent('ERROR', 'Stream closed or demo unavailable.');
+        if (eventSource) eventSource.close();
+        btn.disabled = false;
+        btn.textContent = '▶ Run Live Demo';
+      });
+    }
+
+    // ====== Live Swiggy/Zomato-style Leaflet Map ======
+    let map = null;
+    let mapAvailable = false;
+    let focusedOrderId = null;
+    const orderMarkers = new Map(); // orderId -> { rest, home, rider, route, riderTrail }
+
+    function makeIcon(emoji, cls) {
+      return L.divIcon({
+        html: `<div class="map-pin ${cls}">${emoji}</div>`,
+        className: '',
+        iconSize: cls === 'rider' ? [34, 34] : [30, 30],
+        iconAnchor: cls === 'rider' ? [17, 17] : [15, 15]
+      });
+    }
+
+    function initMap() {
+      if (typeof L === 'undefined') {
+        document.getElementById('liveMap').innerHTML =
+          '<div class="empty-state">Map tiles require internet access (Leaflet CDN unavailable). Order GPS & ETA continue updating below.</div>';
+        return;
+      }
+      map = L.map('liveMap', { zoomControl: true }).setView([30.7046, 76.7179], 13);
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors',
+        maxZoom: 19
+      }).addTo(map);
+      mapAvailable = true;
+    }
+
+    function resetMap() {
+      focusedOrderId = null;
+      document.getElementById('mapFocusChip').textContent = 'All Active Riders';
+      document.getElementById('btnAllMap').classList.add('active');
+      if (!mapAvailable) return;
+      for (const m of orderMarkers.values()) {
+        if (m.rest) map.removeLayer(m.rest);
+        if (m.home) map.removeLayer(m.home);
+        if (m.rider) map.removeLayer(m.rider);
+        if (m.route) map.removeLayer(m.route);
+        if (m.trail) map.removeLayer(m.trail);
+      }
+      orderMarkers.clear();
+      map.setView([30.7046, 76.7179], 13);
+      document.getElementById('mapOverlay').innerHTML = `
+        <div class="mo-title"><span>Live tracking started</span></div>
+        <div class="mo-sub">Click any order card (or 📍 Track) to zoom in on its rider and route.</div>`;
+    }
+
+    function focusOrderOnMap(orderId) {
+      focusedOrderId = orderId;
+      document.querySelectorAll('.order-card').forEach(c => c.classList.remove('selected'));
+      if (orderId != null) {
+        const card = document.getElementById('order-card-' + orderId);
+        if (card) card.classList.add('selected');
+      }
+      document.getElementById('mapFocusChip').textContent = orderId != null ? `Tracking Order #${orderId}` : 'All Active Riders';
+      document.getElementById('btnAllMap').classList.toggle('active', orderId == null);
+
+      if (!mapAvailable) return;
+      for (const [oid, m] of orderMarkers.entries()) {
+        const show = (orderId == null || oid === orderId);
+        [m.rest, m.home, m.rider, m.route, m.trail].forEach(layer => {
+          if (!layer) return;
+          if (show && !map.hasLayer(layer)) layer.addTo(map);
+          if (!show && map.hasLayer(layer)) map.removeLayer(layer);
+        });
+      }
+
+      if (orderId != null) {
+        const o = orderState.get(orderId);
+        if (o) {
+          refreshOverlay(o);
+          const pts = [];
+          if (o.pickup_lat != null) pts.push([o.pickup_lat, o.pickup_lng]);
+          if (o.drop_lat != null) pts.push([o.drop_lat, o.drop_lng]);
+          if (o.lat != null) pts.push([o.lat, o.lng]);
+          if (pts.length >= 2) map.fitBounds(L.latLngBounds(pts), { padding: [45, 45], maxZoom: 16 });
+        }
+      } else {
+        document.getElementById('mapOverlay').innerHTML = `
+          <div class="mo-title"><span>All Active Orders (${orderState.size})</span></div>
+          <div class="mo-sub">Click any order card below to focus on a single delivery partner & ETA.</div>`;
+      }
+    }
+
+    function updateMapForOrder(o) {
+      if (!mapAvailable) return;
+      let m = orderMarkers.get(o.order_id);
+      if (!m) {
+        m = { rest: null, home: null, rider: null, route: null, trail: null };
+        orderMarkers.set(o.order_id, m);
+      }
+      const visible = (focusedOrderId == null || focusedOrderId === o.order_id);
+
+      if (o.pickup_lat != null && !m.rest) {
+        m.rest = L.marker([o.pickup_lat, o.pickup_lng], { icon: makeIcon('🍔', 'rest') })
+          .bindTooltip(`Restaurant (Order #${o.order_id})`);
+        if (visible) m.rest.addTo(map);
+      }
+      if (o.drop_lat != null && !m.home) {
+        m.home = L.marker([o.drop_lat, o.drop_lng], { icon: makeIcon('🏠', 'home') })
+          .bindTooltip(`Customer (Order #${o.order_id})`);
+        if (visible) m.home.addTo(map);
+      }
+      if (o.pickup_lat != null && o.drop_lat != null && !m.route) {
+        m.route = L.polyline([[o.pickup_lat, o.pickup_lng], [o.drop_lat, o.drop_lng]], {
+          color: '#38bdf8', weight: 3, opacity: 0.55, dashArray: '6, 8'
+        });
+        if (visible) m.route.addTo(map);
+      }
+      if (o.lat != null && o.lng != null) {
+        const pt = [o.lat, o.lng];
+        if (!m.rider) {
+          m.rider = L.marker(pt, { icon: makeIcon('🛵', 'rider'), zIndexOffset: 1000 })
+            .bindTooltip(`Rider #${o.rider_id || '?'} (Order #${o.order_id})`);
+          if (visible) m.rider.addTo(map);
+          m.trail = L.polyline([pt], { color: '#ef4444', weight: 3, opacity: 0.85 });
+          if (visible) m.trail.addTo(map);
+        } else {
+          m.rider.setLatLng(pt);
+          m.trail.addLatLng(pt);
+        }
+        // Highlight completed orders and bring the customer home pin on top of the rider pin
+        if (o.stage === 'DELIVERED') {
+          if (m.route) m.route.setStyle({ color: '#22c55e', opacity: 0.85, dashArray: null });
+          if (m.home) m.home.setZIndexOffset(1500);
+          if (m.rider) m.rider.setZIndexOffset(400);
+        }
+      }
+
+      if (focusedOrderId === o.order_id) {
+        refreshOverlay(o);
+      } else if (focusedOrderId == null) {
+        document.getElementById('mapOverlay').innerHTML = `
+          <div class="mo-title"><span>All Active Orders (${orderState.size})</span></div>
+          <div class="mo-sub">Click any order card (or 📍 Track) to zoom into a single rider's live route.</div>`;
+      }
+    }
+
+    function refreshOverlay(o) {
+      const badge = STAGE_BADGE[o.stage] || o.stage;
+      const eta = o.eta_seconds != null ? `${o.eta_seconds}s` : '—';
+      const rider = o.rider_id ? `Rider #${o.rider_id}` : 'Finding rider...';
+      document.getElementById('mapOverlay').innerHTML = `
+        <div class="mo-title">
+          <span>Order #${o.order_id}</span>
+          <span class="stage-pill stage-${o.stage}">${badge}</span>
+        </div>
+        <div class="mo-sub">${rider} · ETA: <strong style="color:#e6ecf5">${eta}</strong></div>
+        <div class="mo-sub" style="margin-top:3px">${escapeHtml(STAGE_FRIENDLY[o.stage] || o.detail || '')}</div>
+      `;
+    }
+
+    initMap();
+    checkStatus();
+  </script>
+</body>
+</html>

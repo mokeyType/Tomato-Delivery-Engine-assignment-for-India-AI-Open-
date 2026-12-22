@@ -1,0 +1,55 @@
+package org.example.tomato.rider;
+
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+import java.util.Optional;
+
+public interface RiderRepository extends JpaRepository<Rider, Long> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT r FROM Rider r WHERE r.id = :id")
+    Optional<Rider> findByIdForUpdate(@Param("id") Long id);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE Rider r
+            SET r.reservedCapacity = r.reservedCapacity + 1
+            WHERE r.id = :id
+              AND (r.occupiedCapacity + r.reservedCapacity) < r.capacity
+            """)
+    int tryReserveSlot(@Param("id") Long id);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE Rider r
+            SET r.reservedCapacity = r.reservedCapacity - 1
+            WHERE r.id = :id
+              AND r.reservedCapacity > 0
+            """)
+    int releaseReservedSlot(@Param("id") Long id);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE Rider r
+            SET r.reservedCapacity = r.reservedCapacity - 1,
+                r.occupiedCapacity = r.occupiedCapacity + 1
+            WHERE r.id = :id
+              AND r.reservedCapacity > 0
+              AND (r.occupiedCapacity + r.reservedCapacity) <= r.capacity
+            """)
+    int convertReservedToOccupied(@Param("id") Long id);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE Rider r
+            SET r.occupiedCapacity = r.occupiedCapacity - 1
+            WHERE r.id = :id
+              AND r.occupiedCapacity > 0
+            """)
+    int releaseOccupiedSlot(@Param("id") Long id);
+}
