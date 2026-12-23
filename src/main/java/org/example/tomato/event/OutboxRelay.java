@@ -11,9 +11,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 @Slf4j
@@ -38,6 +40,10 @@ public class OutboxRelay {
             return;
         }
         String topic = properties.getDispatch().getTopicEvents();
+        String claimToken = claimed.get(0).claimToken();
+
+        // Dispatch all Kafka sends concurrently strictly OUTSIDE any database transaction/lock
+        List<PendingSend> sends = new ArrayList<>(claimed.size());
         for (ClaimedEvent evt : claimed) {
             try {
                 String envelope = objectMapper.writeValueAsString(Map.of(
@@ -47,25 +53,43 @@ public class OutboxRelay {
                         "aggregate_id", evt.aggregateId(),
                         "payload", evt.payloadJson()
                 ));
-                // Publish strictly OUTSIDE any database transaction/lock
-                kafkaTemplate.send(topic, String.valueOf(evt.aggregateId()), envelope)
-                        .get(SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-
-                transactionTemplate.executeWithoutResult(status ->
-                        outboxEventRepository.markPublished(evt.id(), evt.claimToken(), Instant.now()));
+                CompletableFuture<?> future = kafkaTemplate.send(topic, String.valueOf(evt.aggregateId()), envelope);
+                sends.add(new PendingSend(evt, future));
             } catch (Exception ex) {
-                int backoffSeconds = Math.min(60, 1 << Math.min(6, evt.attempts()));
-                String errorMsg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-                if (errorMsg.length() > 490) {
-                    errorMsg = errorMsg.substring(0, 490);
-                }
-                final String finalErr = errorMsg;
-                log.warn("Failed to publish outbox event {} (attempt {}): {}", evt.eventId(), evt.attempts(), finalErr);
-                transactionTemplate.executeWithoutResult(status ->
-                        outboxEventRepository.markRetry(
-                                evt.id(), evt.claimToken(), Instant.now().plusSeconds(backoffSeconds), finalErr));
+                scheduleRetry(evt, ex);
             }
         }
+
+        List<Long> publishedIds = new ArrayList<>(sends.size());
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(SEND_TIMEOUT_SECONDS);
+        for (PendingSend send : sends) {
+            try {
+                long remainingNanos = Math.max(0L, deadlineNanos - System.nanoTime());
+                send.future().get(remainingNanos, TimeUnit.NANOSECONDS);
+                publishedIds.add(send.event().id());
+            } catch (Exception ex) {
+                scheduleRetry(send.event(), ex);
+            }
+        }
+
+        if (!publishedIds.isEmpty()) {
+            Instant publishedAt = Instant.now();
+            transactionTemplate.executeWithoutResult(status ->
+                    outboxEventRepository.markPublishedBatch(publishedIds, claimToken, publishedAt));
+        }
+    }
+
+    private void scheduleRetry(ClaimedEvent evt, Exception ex) {
+        int backoffSeconds = Math.min(60, 1 << Math.min(6, evt.attempts()));
+        String errorMsg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+        if (errorMsg.length() > 490) {
+            errorMsg = errorMsg.substring(0, 490);
+        }
+        final String finalErr = errorMsg;
+        log.warn("Failed to publish outbox event {} (attempt {}): {}", evt.eventId(), evt.attempts(), finalErr);
+        transactionTemplate.executeWithoutResult(status ->
+                outboxEventRepository.markRetry(
+                        evt.id(), evt.claimToken(), Instant.now().plusSeconds(backoffSeconds), finalErr));
     }
 
     private List<ClaimedEvent> claimBatch() {
@@ -75,23 +99,28 @@ public class OutboxRelay {
             if (candidateIds.isEmpty()) {
                 return List.of();
             }
+            String token = UUID.randomUUID().toString();
             Instant leaseUntil = now.plusSeconds(LEASE_SECONDS);
-            List<ClaimedEvent> claimed = new java.util.ArrayList<>();
-            for (Long id : candidateIds) {
-                String token = UUID.randomUUID().toString();
-                // Atomic conditional claim works identically on MySQL 8 AND TiDB Serverless
-                int updated = outboxEventRepository.claimEvent(id, token, leaseUntil, now);
-                if (updated == 1) {
-                    outboxEventRepository.findById(id).ifPresent(e -> claimed.add(new ClaimedEvent(
-                            e.getId(), e.getEventId(), e.getEventType(),
-                            e.getAggregateType(), e.getAggregateId(), e.getPayload(),
-                            token, e.getAttempts()
-                    )));
-                }
+            // Single atomic conditional UPDATE + single SELECT (works identically on MySQL 8 AND TiDB Serverless)
+            int updated = outboxEventRepository.claimEvents(candidateIds, token, leaseUntil, now);
+            if (updated == 0) {
+                return List.of();
+            }
+            List<OutboxEvent> rows = outboxEventRepository.findByClaimTokenOrderByIdAsc(token);
+            List<ClaimedEvent> claimed = new ArrayList<>(rows.size());
+            for (OutboxEvent e : rows) {
+                claimed.add(new ClaimedEvent(
+                        e.getId(), e.getEventId(), e.getEventType(),
+                        e.getAggregateType(), e.getAggregateId(), e.getPayload(),
+                        token, e.getAttempts()
+                ));
             }
             return claimed;
         });
         return result == null ? List.of() : result;
+    }
+
+    private record PendingSend(ClaimedEvent event, CompletableFuture<?> future) {
     }
 
     private record ClaimedEvent(

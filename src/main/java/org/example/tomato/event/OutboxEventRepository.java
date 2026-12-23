@@ -7,13 +7,14 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 
 public interface OutboxEventRepository extends JpaRepository<OutboxEvent, Long> {
 
     /**
      * TiDB- and MySQL-compatible candidate lookup (avoids FOR UPDATE SKIP LOCKED which TiDB does not support).
-     * Concurrent relay instances race safely via the atomic claimEvent() conditional UPDATE.
+     * Concurrent relay instances race safely via the atomic claimEvents() conditional UPDATE.
      */
     @Query("""
             SELECT e.id FROM OutboxEvent e
@@ -23,21 +24,23 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, Long> 
             """)
     List<Long> findClaimableEventIds(@Param("now") Instant now, Pageable pageable);
 
-    @Modifying
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
             UPDATE OutboxEvent e
             SET e.status = 'PROCESSING',
                 e.claimToken = :claimToken,
                 e.leaseUntil = :leaseUntil,
                 e.attempts = e.attempts + 1
-            WHERE e.id = :id
+            WHERE e.id IN :ids
               AND ((e.status = 'PENDING' AND e.availableAt <= :now)
                    OR (e.status = 'PROCESSING' AND e.leaseUntil <= :now))
             """)
-    int claimEvent(@Param("id") Long id,
-                   @Param("claimToken") String claimToken,
-                   @Param("leaseUntil") Instant leaseUntil,
-                   @Param("now") Instant now);
+    int claimEvents(@Param("ids") Collection<Long> ids,
+                    @Param("claimToken") String claimToken,
+                    @Param("leaseUntil") Instant leaseUntil,
+                    @Param("now") Instant now);
+
+    List<OutboxEvent> findByClaimTokenOrderByIdAsc(String claimToken);
 
     @Modifying
     @Query("""
@@ -46,11 +49,11 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, Long> 
                 e.publishedAt = :publishedAt,
                 e.leaseUntil = NULL,
                 e.lastError = NULL
-            WHERE e.id = :id AND e.claimToken = :claimToken
+            WHERE e.id IN :ids AND e.claimToken = :claimToken
             """)
-    int markPublished(@Param("id") Long id,
-                      @Param("claimToken") String claimToken,
-                      @Param("publishedAt") Instant publishedAt);
+    int markPublishedBatch(@Param("ids") Collection<Long> ids,
+                           @Param("claimToken") String claimToken,
+                           @Param("publishedAt") Instant publishedAt);
 
     @Modifying
     @Query("""

@@ -11,6 +11,8 @@ import org.springframework.data.geo.GeoResults;
 import org.springframework.data.geo.Metrics;
 import org.springframework.data.geo.Point;
 import org.springframework.data.redis.connection.RedisGeoCommands;
+import org.springframework.data.redis.connection.StringRedisConnection;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
@@ -176,7 +178,7 @@ public class RiderLocationService {
             return Collections.emptyList();
         }
 
-        List<CandidateRider> candidates = new ArrayList<>();
+        List<GeoCandidate> parsed = new ArrayList<>();
         for (GeoResult<RedisGeoCommands.GeoLocation<String>> geoResult : results) {
             String member = geoResult.getContent().getName();
             Long riderId;
@@ -185,17 +187,55 @@ public class RiderLocationService {
             } catch (NumberFormatException ignored) {
                 continue;
             }
-            Double lastSeen = redisTemplate.opsForZSet().score(RIDERS_LAST_SEEN_KEY, member);
-            if (lastSeen == null || lastSeen.longValue() <= cutoffMs) {
-                continue;
-            }
-            if (!hasAdvisoryFreeCapacity(riderId)) {
-                continue;
-            }
             double distKm = geoResult.getDistance() != null ? geoResult.getDistance().getValue() : 0.0;
-            candidates.add(new CandidateRider(riderId, distKm));
+            parsed.add(new GeoCandidate(riderId, member, distKm));
+        }
+        if (parsed.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        // Single pipelined round-trip checks last_seen + advisory capacity for all candidates (fast on cloud Redis)
+        List<Object> pipeResults = redisTemplate.executePipelined((RedisCallback<Object>) connection -> {
+            StringRedisConnection stringConn = (StringRedisConnection) connection;
+            for (GeoCandidate c : parsed) {
+                stringConn.zScore(RIDERS_LAST_SEEN_KEY, c.member());
+                stringConn.hMGet(availabilityKey(c.riderId()), "capacity", "occupied", "reserved");
+            }
+            return null;
+        });
+
+        List<CandidateRider> candidates = new ArrayList<>();
+        for (int i = 0; i < parsed.size(); i++) {
+            GeoCandidate c = parsed.get(i);
+            Object lastSeenObj = (pipeResults != null && pipeResults.size() > i * 2) ? pipeResults.get(i * 2) : null;
+            if (!(lastSeenObj instanceof Number lastSeenNum) || lastSeenNum.longValue() <= cutoffMs) {
+                continue;
+            }
+            Object availObj = (pipeResults != null && pipeResults.size() > i * 2 + 1) ? pipeResults.get(i * 2 + 1) : null;
+            if (!isAdvisoryFree(availObj)) {
+                continue;
+            }
+            candidates.add(new CandidateRider(c.riderId(), c.distanceKm()));
         }
         return candidates;
+    }
+
+    private boolean isAdvisoryFree(Object availObj) {
+        if (!(availObj instanceof List<?> vals) || vals.size() < 3
+                || vals.get(0) == null || vals.get(1) == null || vals.get(2) == null) {
+            return true; // Cache miss: treat as potentially eligible so MySQL decides authoritatively
+        }
+        try {
+            int cap = Integer.parseInt(vals.get(0).toString());
+            int occ = Integer.parseInt(vals.get(1).toString());
+            int res = Integer.parseInt(vals.get(2).toString());
+            return (occ + res) < cap;
+        } catch (Exception ex) {
+            return true;
+        }
+    }
+
+    private record GeoCandidate(Long riderId, String member, double distanceKm) {
     }
 
     /**
