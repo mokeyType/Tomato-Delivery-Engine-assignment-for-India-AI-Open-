@@ -11,7 +11,6 @@ import org.springframework.data.geo.GeoResults;
 import org.springframework.data.geo.Metrics;
 import org.springframework.data.geo.Point;
 import org.springframework.data.redis.connection.RedisGeoCommands;
-import org.springframework.data.redis.connection.StringRedisConnection;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -19,6 +18,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -194,12 +194,18 @@ public class RiderLocationService {
             return Collections.emptyList();
         }
 
-        // Single pipelined round-trip checks last_seen + advisory capacity for all candidates (fast on cloud Redis)
+        // Single pipelined round-trip checks last_seen + advisory capacity using raw RedisConnection commands
+        // (avoids ClassCastException because executePipelined wraps the connection in a JDK proxy).
+        byte[] lastSeenKeyBytes = RIDERS_LAST_SEEN_KEY.getBytes(StandardCharsets.UTF_8);
+        byte[] capField = "capacity".getBytes(StandardCharsets.UTF_8);
+        byte[] occField = "occupied".getBytes(StandardCharsets.UTF_8);
+        byte[] resField = "reserved".getBytes(StandardCharsets.UTF_8);
         List<Object> pipeResults = redisTemplate.executePipelined((RedisCallback<Object>) connection -> {
-            StringRedisConnection stringConn = (StringRedisConnection) connection;
             for (GeoCandidate c : parsed) {
-                stringConn.zScore(RIDERS_LAST_SEEN_KEY, c.member());
-                stringConn.hMGet(availabilityKey(c.riderId()), "capacity", "occupied", "reserved");
+                connection.zSetCommands().zScore(lastSeenKeyBytes, c.member().getBytes(StandardCharsets.UTF_8));
+                connection.hashCommands().hMGet(
+                        availabilityKey(c.riderId()).getBytes(StandardCharsets.UTF_8),
+                        capField, occField, resField);
             }
             return null;
         });
@@ -208,7 +214,8 @@ public class RiderLocationService {
         for (int i = 0; i < parsed.size(); i++) {
             GeoCandidate c = parsed.get(i);
             Object lastSeenObj = (pipeResults != null && pipeResults.size() > i * 2) ? pipeResults.get(i * 2) : null;
-            if (!(lastSeenObj instanceof Number lastSeenNum) || lastSeenNum.longValue() <= cutoffMs) {
+            Long lastSeenMs = parseLongOrNull(lastSeenObj);
+            if (lastSeenMs == null || lastSeenMs <= cutoffMs) {
                 continue;
             }
             Object availObj = (pipeResults != null && pipeResults.size() > i * 2 + 1) ? pipeResults.get(i * 2 + 1) : null;
@@ -220,15 +227,48 @@ public class RiderLocationService {
         return candidates;
     }
 
-    private boolean isAdvisoryFree(Object availObj) {
-        if (!(availObj instanceof List<?> vals) || vals.size() < 3
-                || vals.get(0) == null || vals.get(1) == null || vals.get(2) == null) {
-            return true; // Cache miss: treat as potentially eligible so MySQL decides authoritatively
+    private Long parseLongOrNull(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Number n) {
+            return n.longValue();
+        }
+        String s = toUtf8String(value);
+        if (s == null || s.isBlank()) {
+            return null;
         }
         try {
-            int cap = Integer.parseInt(vals.get(0).toString());
-            int occ = Integer.parseInt(vals.get(1).toString());
-            int res = Integer.parseInt(vals.get(2).toString());
+            return (long) Double.parseDouble(s);
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private String toUtf8String(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof byte[] bytes) {
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
+        return value.toString();
+    }
+
+    private boolean isAdvisoryFree(Object availObj) {
+        if (!(availObj instanceof List<?> vals) || vals.size() < 3) {
+            return true; // Cache miss: treat as potentially eligible so MySQL decides authoritatively
+        }
+        String capStr = toUtf8String(vals.get(0));
+        String occStr = toUtf8String(vals.get(1));
+        String resStr = toUtf8String(vals.get(2));
+        if (capStr == null || occStr == null || resStr == null) {
+            return true;
+        }
+        try {
+            int cap = Integer.parseInt(capStr);
+            int occ = Integer.parseInt(occStr);
+            int res = Integer.parseInt(resStr);
             return (occ + res) < cap;
         } catch (Exception ex) {
             return true;

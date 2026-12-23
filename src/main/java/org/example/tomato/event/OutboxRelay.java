@@ -25,7 +25,7 @@ public class OutboxRelay {
 
     private static final int BATCH_SIZE = 50;
     private static final long LEASE_SECONDS = 30;
-    private static final long SEND_TIMEOUT_SECONDS = 5;
+    private static final long SEND_TIMEOUT_SECONDS = 15;
 
     private final OutboxEventRepository outboxEventRepository;
     private final KafkaTemplate<String, String> kafkaTemplate;
