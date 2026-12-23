@@ -1,9 +1,7 @@
 package org.example.tomato.dispatch;
 
-import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -14,12 +12,11 @@ import java.util.Set;
 
 public interface OfferRepository extends JpaRepository<Offer, Long> {
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT o FROM Offer o WHERE o.id = :id")
+    // Native SQL avoids Hibernate 7's `FOR UPDATE OF <alias>` syntax which TiDB misparses as a table name.
+    @Query(value = "SELECT * FROM offers WHERE id = :id FOR UPDATE", nativeQuery = true)
     Optional<Offer> findByIdForUpdate(@Param("id") Long id);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT o FROM Offer o WHERE o.orderId = :orderId AND o.status = 'PENDING'")
+    @Query(value = "SELECT * FROM offers WHERE order_id = :orderId AND status = 'PENDING' FOR UPDATE", nativeQuery = true)
     Optional<Offer> findPendingByOrderIdForUpdate(@Param("orderId") Long orderId);
 
     Optional<Offer> findByOrderIdAndStatus(Long orderId, OfferStatus status);

@@ -817,8 +817,12 @@
         btn.textContent = '▶ Run Live Demo';
       });
 
-      eventSource.addEventListener('error', () => {
-        addEvent('ERROR', 'Stream closed or demo unavailable.');
+      eventSource.addEventListener('error', (e) => {
+        let msg = 'Stream closed or demo unavailable.';
+        if (e && e.data) {
+          try { msg = JSON.parse(e.data).message || msg; } catch (_) {}
+        }
+        addEvent('ERROR', msg);
         if (eventSource) eventSource.close();
         btn.disabled = false;
         btn.textContent = '▶ Run Live Demo';

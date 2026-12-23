@@ -1,8 +1,6 @@
 package org.example.tomato.rider;
 
-import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -11,8 +9,8 @@ import java.util.Optional;
 
 public interface RiderRepository extends JpaRepository<Rider, Long> {
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT r FROM Rider r WHERE r.id = :id")
+    // Native SQL avoids Hibernate 7's `FOR UPDATE OF <alias>` syntax which TiDB misparses as a table name.
+    @Query(value = "SELECT * FROM riders WHERE id = :id FOR UPDATE", nativeQuery = true)
     Optional<Rider> findByIdForUpdate(@Param("id") Long id);
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)

@@ -1,8 +1,6 @@
 package org.example.tomato.dispatch;
 
-import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -13,8 +11,8 @@ public interface AssignmentRepository extends JpaRepository<Assignment, Long> {
 
     Optional<Assignment> findByOrderIdAndStatus(Long orderId, AssignmentStatus status);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT a FROM Assignment a WHERE a.orderId = :orderId AND a.status = 'ACTIVE'")
+    // Native SQL avoids Hibernate 7's `FOR UPDATE OF <alias>` syntax which TiDB misparses as a table name.
+    @Query(value = "SELECT * FROM assignments WHERE order_id = :orderId AND status = 'ACTIVE' FOR UPDATE", nativeQuery = true)
     Optional<Assignment> findActiveByOrderIdForUpdate(@Param("orderId") Long orderId);
 
     List<Assignment> findByRiderIdAndStatus(Long riderId, AssignmentStatus status);
