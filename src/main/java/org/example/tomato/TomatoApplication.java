@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.TimeZone;
 
 @SpringBootApplication
 @EnableScheduling
@@ -17,6 +18,8 @@ import java.nio.file.Path;
 public class TomatoApplication {
 
     public static void main(String[] args) {
+        // Ensure local runs (e.g. Windows IST) match Docker/Render and TiDB UTC_TIMESTAMP(6)
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
         configureKafkaSslFromEnv();
         SpringApplication.run(TomatoApplication.class, args);
     }

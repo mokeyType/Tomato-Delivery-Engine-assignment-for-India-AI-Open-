@@ -502,8 +502,9 @@ public class DemoService {
             try {
                 long now = System.currentTimeMillis();
                 if (now - lastPingMs >= 5000L) {
-                    sendLocation(baseUrl, rider, currLat, currLng);
-                    lastPingMs = now;
+                    if (sendLocation(baseUrl, rider, currLat, currLng, emitter, emitterLock)) {
+                        lastPingMs = now;
+                    }
                 }
 
                 HttpResponse<String> offersResp = sendJson("GET", baseUrl + "/api/riders/" + rider.id() + "/offers",
@@ -556,7 +557,7 @@ public class DemoService {
                                 double frac = (double) step / toPickupSteps;
                                 currLat = round6(startLat + (pickup[0] - startLat) * frac);
                                 currLng = round6(startLng + (pickup[1] - startLng) * frac);
-                                sendLocation(baseUrl, rider, currLat, currLng);
+                                sendLocation(baseUrl, rider, currLat, currLng, emitter, emitterLock);
                                 double legKm = GeoMath.haversineKm(currLat, currLng, pickup[0], pickup[1])
                                         + GeoMath.haversineKm(pickup[0], pickup[1], drop[0], drop[1]);
                                 long etaPre = GeoMath.estimateEtaSeconds(legKm,
@@ -588,7 +589,7 @@ public class DemoService {
                                     double frac = (double) step / toDropSteps;
                                     currLat = round6(pickup[0] + (drop[0] - pickup[0]) * frac);
                                     currLng = round6(pickup[1] + (drop[1] - pickup[1]) * frac);
-                                    sendLocation(baseUrl, rider, currLat, currLng);
+                                    sendLocation(baseUrl, rider, currLat, currLng, emitter, emitterLock);
                                     if (step < toDropSteps) {
                                         double remKm = GeoMath.haversineKm(currLat, currLng, drop[0], drop[1]);
                                         long etaRem = GeoMath.estimateEtaSeconds(remKm,
@@ -630,12 +631,22 @@ public class DemoService {
         }
     }
 
-    private void sendLocation(String baseUrl, Actor rider, double lat, double lng) {
+    private boolean sendLocation(String baseUrl, Actor rider, double lat, double lng,
+                                 SseEmitter emitter, Object emitterLock) {
         try {
             String body = objectMapper.writeValueAsString(Map.of("lat", round6(lat), "lng", round6(lng)));
-            sendJson("POST", baseUrl + "/api/riders/" + rider.id() + "/location", body,
+            HttpResponse<String> resp = sendJson("POST", baseUrl + "/api/riders/" + rider.id() + "/location", body,
                     Map.of("Authorization", "Bearer " + rider.token()));
-        } catch (Exception ignored) {
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                return true;
+            }
+            sendEvent(emitter, emitterLock, "log", logLine("WARN",
+                    "Rider #" + rider.id() + " location ping returned HTTP " + resp.statusCode()));
+            return false;
+        } catch (Exception ex) {
+            sendEvent(emitter, emitterLock, "log", logLine("WARN",
+                    "Rider #" + rider.id() + " location ping failed: " + ex.getMessage()));
+            return false;
         }
     }
 
