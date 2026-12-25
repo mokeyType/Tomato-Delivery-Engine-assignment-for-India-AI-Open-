@@ -6,6 +6,7 @@ import org.example.tomato.common.config.TomatoProperties;
 import org.example.tomato.common.util.GeoMath;
 import org.example.tomato.dispatch.SurgeEvaluator;
 import org.example.tomato.payment.PaymentWebhookVerifier;
+import org.example.tomato.rider.RiderLocationService;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -53,6 +54,7 @@ public class DemoService {
     private final ObjectMapper objectMapper;
     private final Environment environment;
     private final SurgeEvaluator surgeEvaluator;
+    private final RiderLocationService riderLocationService;
     private final Semaphore concurrencyGate = new Semaphore(2);
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final HttpClient httpClient = HttpClient.newBuilder()
@@ -444,14 +446,20 @@ public class DemoService {
                 ready.get() + " orders marked READY. Waiting for all deliveries to finish..."));
 
         // Wait until all ready orders are delivered (accounts for realistic multi-step travel time)
-        long estTravelMs = (ordersCount * 8_000L) / Math.max(1, ridersCount);
-        long drainBufferMs = Math.max(120_000L, estTravelMs + 90_000L);
-        long deadlineMs = System.currentTimeMillis() + (durationSeconds * 1000L) + drainBufferMs;
-        while (delivered.get() < ready.get() && System.currentTimeMillis() < deadlineMs) {
-            Thread.sleep(250);
+        try {
+            long estTravelMs = (ordersCount * 8_000L) / Math.max(1, ridersCount);
+            long drainBufferMs = Math.max(120_000L, estTravelMs + 90_000L);
+            long deadlineMs = System.currentTimeMillis() + (durationSeconds * 1000L) + drainBufferMs;
+            while (delivered.get() < ready.get() && System.currentTimeMillis() < deadlineMs) {
+                Thread.sleep(250);
+            }
+        } finally {
+            stopRiders.set(true);
+            ridersDone.await();
+            // Immediately retire this demo run's riders from Redis GEO so the next demo run
+            // never offers new orders to dead worker threads from this run (which would wait 30s to expire).
+            riderLocationService.removeRiders(riders.stream().map(Actor::id).toList());
         }
-        stopRiders.set(true);
-        ridersDone.await();
 
         long duplicateAssignments = orderAssignedRiders.values().stream().filter(s -> s.size() > 1).count();
         double avgOfferMs = offerLatenciesMs.stream().mapToLong(Long::longValue).average().orElse(0.0);

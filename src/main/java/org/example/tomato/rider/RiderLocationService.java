@@ -21,6 +21,7 @@ import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -305,6 +306,19 @@ public class RiderLocationService {
             }
         }
         return removed;
+    }
+
+    public void removeRiders(Collection<Long> riderIds) {
+        if (riderIds == null || riderIds.isEmpty()) {
+            return;
+        }
+        try {
+            Object[] members = riderIds.stream().map(String::valueOf).toArray();
+            redisTemplate.opsForZSet().remove(RIDERS_GEO_KEY, members);
+            redisTemplate.opsForZSet().remove(RIDERS_LAST_SEEN_KEY, members);
+        } catch (Exception ex) {
+            log.warn("Failed to remove riders from Redis GEO: {}", ex.getMessage());
+        }
     }
 
     public long offlineCutoffMs() {
