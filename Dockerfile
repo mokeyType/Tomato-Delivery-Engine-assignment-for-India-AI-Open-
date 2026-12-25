@@ -1,11 +1,8 @@
-FROM eclipse-temurin:21-jdk-alpine AS build
+FROM maven:3.9-eclipse-temurin-21-alpine AS build
 WORKDIR /app
 COPY pom.xml .
-COPY .mvn .mvn
-COPY mvnw .
-RUN sed -i 's/\r$//' mvnw && chmod +x mvnw
 COPY src src
-RUN ./mvnw -q -DskipTests package
+RUN mvn -B -q -DskipTests -Daether.connector.http.retryHandler.count=5 package
 
 FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
