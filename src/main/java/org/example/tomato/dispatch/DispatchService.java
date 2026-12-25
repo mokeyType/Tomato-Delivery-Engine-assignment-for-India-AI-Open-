@@ -246,12 +246,11 @@ public class DispatchService {
             }
             outboxService.enqueue("OFFER", offer.getId(), "offer.created", offerPayload);
 
-            Rider updatedRider = riderRepository.findById(riderId).orElse(rider);
             return new OfferAttemptResult(
                     OfferAttemptStatus.OFFERED,
                     offer.getId(),
-                    new RiderCacheState(updatedRider.getId(), updatedRider.getCapacity(),
-                            updatedRider.getOccupiedCapacity(), updatedRider.getReservedCapacity())
+                    new RiderCacheState(rider.getId(), rider.getCapacity(),
+                            rider.getOccupiedCapacity(), rider.getReservedCapacity() + 1)
             );
         });
     }

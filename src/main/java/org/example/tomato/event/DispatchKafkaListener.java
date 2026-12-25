@@ -19,7 +19,10 @@ public class DispatchKafkaListener {
     private final SseTrackingGateway sseTrackingGateway;
     private final ObjectMapper objectMapper;
 
-    @KafkaListener(topics = "${tomato.dispatch.topic-events:tomato.dispatch.events}")
+    @KafkaListener(
+            topics = "${tomato.dispatch.topic-events:tomato.dispatch.events}",
+            concurrency = "${tomato.dispatch.kafka-concurrency:2}"
+    )
     public void onDispatchEvent(String message, Acknowledgment acknowledgment) {
         try {
             JsonNode envelope = objectMapper.readTree(message);
@@ -32,7 +35,7 @@ public class DispatchKafkaListener {
                     dispatchService.attemptDispatchOrder(aggregateId);
                     sseTrackingGateway.publishOrderUpdate("STATUS_UPDATE", aggregateId);
                 }
-                case "capacity.available" -> dispatchService.wakeOldestWaitingOrders(10);
+                case "capacity.available" -> dispatchService.wakeOldestWaitingOrders(3);
                 case "order.assigned" -> sseTrackingGateway.publishOrderUpdate("ASSIGNMENT_UPDATE", aggregateId);
                 case "order.status_changed", "order.delivered", "order.cancelled", "assignment.revoked" -> {
                     if ("ORDER".equals(aggregateType)) {

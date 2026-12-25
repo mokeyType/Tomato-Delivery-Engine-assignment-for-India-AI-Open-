@@ -19,14 +19,27 @@ import java.time.Instant;
 @RequiredArgsConstructor
 public class SurgeEvaluator {
 
+    private static final long CACHE_TTL_MS = 2_000L;
+
     private final OrderRepository orderRepository;
     private final RiderLocationService riderLocationService;
     private final TomatoProperties properties;
+    private volatile CachedSnapshot cached;
 
     public SurgeSnapshot evaluateCurrent() {
+        long nowMs = System.currentTimeMillis();
+        CachedSnapshot c = cached;
+        if (c != null && (nowMs - c.capturedAtMs()) < CACHE_TTL_MS) {
+            return c.snapshot();
+        }
         long waitingOrders = orderRepository.countWaitingOrders();
         long onlineRiders = riderLocationService.countOnlineRiders();
-        return calculate(waitingOrders, onlineRiders);
+        SurgeSnapshot snap = calculate(waitingOrders, onlineRiders);
+        cached = new CachedSnapshot(snap, nowMs);
+        return snap;
+    }
+
+    private record CachedSnapshot(SurgeSnapshot snapshot, long capturedAtMs) {
     }
 
     public SurgeSnapshot calculate(long waitingOrders, long onlineRiders) {
