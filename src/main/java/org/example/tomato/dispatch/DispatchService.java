@@ -101,14 +101,20 @@ public class DispatchService {
             return false;
         }
 
-        // Filter and rank candidates with route-aware batching + surge bonus (outside SQL write locks)
+        // Filter excluded riders first, then batch-load active orders for ALL candidates in 1-2 SQL queries
+        // instead of 1 query per candidate (massive speedup on cloud DBs like TiDB).
+        List<RiderLocationService.CandidateRider> eligibleCandidates = candidates.stream()
+                .filter(c -> !ctx.excludedRiders().contains(c.riderId()))
+                .toList();
+        java.util.Map<Long, List<Order>> activeOrdersByRider = eligibleCandidates.isEmpty()
+                ? java.util.Map.of()
+                : loadActiveOrdersByRider(eligibleCandidates.stream()
+                        .map(RiderLocationService.CandidateRider::riderId).toList());
+
+        // Rank candidates with route-aware batching + surge bonus (strictly outside SQL write locks)
         List<RankedCandidate> ranked = new java.util.ArrayList<>();
-        for (RiderLocationService.CandidateRider candidate : candidates) {
-            Long riderId = candidate.riderId();
-            if (ctx.excludedRiders().contains(riderId)) {
-                continue;
-            }
-            List<Order> activeOrders = loadActiveOrdersForRider(riderId);
+        for (RiderLocationService.CandidateRider candidate : eligibleCandidates) {
+            List<Order> activeOrders = activeOrdersByRider.getOrDefault(candidate.riderId(), List.of());
             RouteBatchingEvaluator.BatchDecision decision = routeBatchingEvaluator.evaluate(
                     ctx.order(), activeOrders, candidate.distanceKm(), surge.effectiveBatchBonusKm());
             if (!decision.eligible()) {
@@ -143,15 +149,30 @@ public class DispatchService {
         return false;
     }
 
-    private List<Order> loadActiveOrdersForRider(Long riderId) {
-        List<Order> result = transactionTemplate.execute(status -> {
-            List<Long> activeOrderIds = assignmentRepository.findActiveOrderIdsByRiderId(riderId);
-            if (activeOrderIds == null || activeOrderIds.isEmpty()) {
-                return List.of();
+    private java.util.Map<Long, List<Order>> loadActiveOrdersByRider(List<Long> riderIds) {
+        java.util.Map<Long, List<Order>> result = transactionTemplate.execute(status -> {
+            List<Assignment> activeAssignments = assignmentRepository.findActiveByRiderIds(riderIds);
+            if (activeAssignments == null || activeAssignments.isEmpty()) {
+                return java.util.Map.of();
             }
-            return orderRepository.findAllById(activeOrderIds);
+            List<Long> orderIds = activeAssignments.stream()
+                    .map(Assignment::getOrderId)
+                    .distinct()
+                    .toList();
+            java.util.Map<Long, Order> ordersById = new java.util.HashMap<>();
+            for (Order o : orderRepository.findAllById(orderIds)) {
+                ordersById.put(o.getId(), o);
+            }
+            java.util.Map<Long, List<Order>> byRider = new java.util.HashMap<>();
+            for (Assignment a : activeAssignments) {
+                Order o = ordersById.get(a.getOrderId());
+                if (o != null) {
+                    byRider.computeIfAbsent(a.getRiderId(), k -> new java.util.ArrayList<>()).add(o);
+                }
+            }
+            return byRider;
         });
-        return result == null ? List.of() : result;
+        return result == null ? java.util.Map.of() : result;
     }
 
     private OfferAttemptResult tryCreateOffer(Long orderId,

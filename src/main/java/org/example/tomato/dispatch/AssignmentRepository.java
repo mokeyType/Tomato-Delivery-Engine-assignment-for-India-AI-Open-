@@ -4,6 +4,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -19,6 +20,9 @@ public interface AssignmentRepository extends JpaRepository<Assignment, Long> {
 
     @Query("SELECT a.orderId FROM Assignment a WHERE a.riderId = :riderId AND a.status = 'ACTIVE'")
     List<Long> findActiveOrderIdsByRiderId(@Param("riderId") Long riderId);
+
+    @Query("SELECT a FROM Assignment a WHERE a.riderId IN :riderIds AND a.status = 'ACTIVE'")
+    List<Assignment> findActiveByRiderIds(@Param("riderIds") Collection<Long> riderIds);
 
     Optional<Assignment> findByOfferId(Long offerId);
 

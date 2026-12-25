@@ -246,13 +246,14 @@ public class DemoService {
         });
 
         // Start rider workers in PARALLEL so orders get offered, accepted, and delivered concurrently
+        long pollSleepMs = Math.max(500L, Math.min(2000L, riders.size() * 30L));
         CountDownLatch ridersDone = new CountDownLatch(riders.size());
         for (int ri = 0; ri < riders.size(); ri++) {
             final int riderIndex = ri;
             final Actor rider = riders.get(ri);
             executor.submit(() -> {
                 try {
-                    runRiderWorker(session, baseUrl, rider, riderIndex, capacity,
+                    runRiderWorker(session, baseUrl, rider, riderIndex, capacity, pollSleepMs,
                             stopRiders, accepted, delivered, errors, capacityViolations,
                             offerLatenciesMs, readyTimeMs, orderPickupTarget, orderDeliveryTarget,
                             orderAssignedRiders, riderActiveCount, thisRunOrders, deliveredThisRun);
@@ -523,8 +524,8 @@ public class DemoService {
         // Wait until all ready orders are delivered (or user clicks Stop Demo)
         List<Long> riderIds = riders.stream().map(Actor::id).toList();
         try {
-            long estTravelMs = (ordersCount * 8_000L) / Math.max(1, ridersCount);
-            long drainBufferMs = Math.max(120_000L, estTravelMs + 90_000L);
+            long estTravelMs = (ordersCount * 10_000L) / Math.max(1, ridersCount);
+            long drainBufferMs = Math.max(180_000L, estTravelMs + 120_000L);
             long deadlineMs = System.currentTimeMillis() + (durationSeconds * 1000L) + drainBufferMs;
             while (!session.userStopped.get()
                     && delivered.get() < ready.get()
@@ -594,6 +595,7 @@ public class DemoService {
                                 Actor rider,
                                 int riderIndex,
                                 int capacity,
+                                long pollSleepMs,
                                 AtomicBoolean stop,
                                 AtomicInteger accepted,
                                 AtomicInteger delivered,
@@ -740,7 +742,7 @@ public class DemoService {
                         }
                     }
                 }
-                Thread.sleep(500); // 2 polls/sec keeps per-actor rate comfortably under 240 req/min limit
+                Thread.sleep(pollSleepMs); // scales gently with rider count so cloud DB/0.1 CPU stays responsive
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
                 return;
