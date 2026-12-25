@@ -19,6 +19,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -79,7 +80,8 @@ public class DispatchService {
                     order,
                     order.getPickupLatitude().doubleValue(),
                     order.getPickupLongitude().doubleValue(),
-                    excluded
+                    excluded,
+                    dbNow
             );
         });
 
@@ -89,12 +91,13 @@ public class DispatchService {
 
         // Compute live surge snapshot strictly OUTSIDE any SQL write lock
         SurgeEvaluator.SurgeSnapshot surge = surgeEvaluator.evaluateCurrent();
+        double searchRadiusKm = resolveSearchRadiusKm(ctx.order(), ctx.dbNow(), surge);
 
         // Redis candidate lookup happens strictly OUTSIDE any SQL transaction/lock
         List<RiderLocationService.CandidateRider> candidates;
         try {
             candidates = riderLocationService.findNearestEligibleRiders(
-                    ctx.pickupLat(), ctx.pickupLng(), surge.effectiveRadiusKm(), 50);
+                    ctx.pickupLat(), ctx.pickupLng(), searchRadiusKm, 50);
         } catch (Exception ex) {
             log.warn("Redis unavailable during dispatch search for order {}: {}", orderId, ex.getMessage());
             scheduleRetry(orderId, 5);
@@ -135,7 +138,7 @@ public class DispatchService {
                         result.offerId(), orderId, riderId,
                         String.format("%.3f", rc.candidate().distanceKm()),
                         rc.decision().batched(), rc.decision().extraDetourKm(),
-                        surge.surgeLevel(), surge.surgeRatio(), surge.effectiveRadiusKm());
+                        surge.surgeLevel(), surge.surgeRatio(), searchRadiusKm);
                 return true;
             }
             if (result.status() == OfferAttemptStatus.ORDER_NOT_ELIGIBLE) {
@@ -574,7 +577,30 @@ public class DispatchService {
         ORDER_NOT_ELIGIBLE
     }
 
-    private record DispatchContext(Order order, double pickupLat, double pickupLng, Set<Long> excludedRiders) {
+    /**
+     * Progressively expands the search radius for waiting orders so riders who just completed
+     * city-wide drop-offs (3–5.5 km away) can pick up the next order even when surge is NORMAL.
+     */
+    private double resolveSearchRadiusKm(Order order, Instant dbNow, SurgeEvaluator.SurgeSnapshot surge) {
+        double base = surge.effectiveRadiusKm();
+        if (order.getReadyAt() == null || dbNow == null) {
+            return base;
+        }
+        long waitSeconds = Math.max(0L, Duration.between(order.getReadyAt(), dbNow).getSeconds());
+        double maxConfigured = Math.max(base, properties.getSurge().getMaxRadiusKm());
+        if (waitSeconds >= 20) {
+            return Math.max(maxConfigured, 10.0);
+        }
+        if (waitSeconds >= 12) {
+            return Math.max(base, maxConfigured);
+        }
+        if (waitSeconds >= 5) {
+            return Math.min(maxConfigured, Math.max(base, 4.0));
+        }
+        return base;
+    }
+
+    private record DispatchContext(Order order, double pickupLat, double pickupLng, Set<Long> excludedRiders, Instant dbNow) {
     }
 
     private record RankedCandidate(RiderLocationService.CandidateRider candidate, RouteBatchingEvaluator.BatchDecision decision) {
