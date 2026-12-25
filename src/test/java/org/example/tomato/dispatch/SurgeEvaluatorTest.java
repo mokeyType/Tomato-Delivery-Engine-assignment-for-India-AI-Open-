@@ -60,6 +60,8 @@ class SurgeEvaluatorTest {
         assertThat(snap.surgeLevel()).isEqualTo(SurgeEvaluator.SurgeLevel.HIGH);
         assertThat(snap.effectiveRadiusKm()).isEqualTo(4.0);
         assertThat(snap.effectiveBatchBonusKm()).isEqualTo(1.2);
+        assertThat(snap.estimatedExtraWaitSeconds()).isEqualTo(600L);
+        assertThat(snap.delayNotice()).contains("Very high surge").contains("accepted");
     }
 
     @Test

@@ -55,6 +55,16 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
         return rawCurrentUtcDateTime().toInstant(ZoneOffset.UTC);
     }
 
+    @Query("""
+            SELECT o.id FROM Order o
+            WHERE o.dispatchState = 'WAITING'
+              AND o.status = 'READY'
+              AND o.readyAt IS NOT NULL
+              AND o.readyAt <= :readyBefore
+            ORDER BY o.readyAt ASC, o.id ASC
+            """)
+    List<Long> findTimedOutWaitingOrderIds(@Param("readyBefore") Instant readyBefore, Pageable pageable);
+
     @Modifying
     @Query("""
             UPDATE Order o

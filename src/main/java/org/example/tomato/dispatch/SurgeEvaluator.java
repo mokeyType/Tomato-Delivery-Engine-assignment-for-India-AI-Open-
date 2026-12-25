@@ -40,7 +40,7 @@ public class SurgeEvaluator {
                     ? round2((double) waitingOrders / onlineRiders)
                     : 0.0;
             return new SurgeSnapshot(waitingOrders, onlineRiders, ratio, SurgeLevel.NORMAL,
-                    baseRadius, baseBonus, now);
+                    baseRadius, baseBonus, 0L, null, now);
         }
 
         double ratio = onlineRiders > 0
@@ -50,15 +50,19 @@ public class SurgeEvaluator {
         if (ratio >= cfg.getHighThreshold()) {
             double radius = Math.min(cfg.getMaxRadiusKm(), round2(baseRadius * cfg.getHighRadiusMultiplier()));
             return new SurgeSnapshot(waitingOrders, onlineRiders, ratio, SurgeLevel.HIGH,
-                    radius, cfg.getHighBatchBonusKm(), now);
+                    radius, cfg.getHighBatchBonusKm(), 600L,
+                    "Very high surge — orders remain accepted and queued, but pickup & delivery will take longer than usual (~10 min extra).",
+                    now);
         }
         if (ratio >= cfg.getModerateThreshold()) {
             double radius = Math.min(cfg.getMaxRadiusKm(), round2(baseRadius * cfg.getModerateRadiusMultiplier()));
             return new SurgeSnapshot(waitingOrders, onlineRiders, ratio, SurgeLevel.MODERATE,
-                    radius, cfg.getModerateBatchBonusKm(), now);
+                    radius, cfg.getModerateBatchBonusKm(), 300L,
+                    "High demand — orders are still accepted, and delivery may take a little longer (~5 min extra).",
+                    now);
         }
         return new SurgeSnapshot(waitingOrders, onlineRiders, ratio, SurgeLevel.NORMAL,
-                baseRadius, baseBonus, now);
+                baseRadius, baseBonus, 0L, null, now);
     }
 
     private static double round2(double v) {
@@ -78,6 +82,8 @@ public class SurgeEvaluator {
             @JsonProperty("surge_level") SurgeLevel surgeLevel,
             @JsonProperty("effective_radius_km") double effectiveRadiusKm,
             @JsonProperty("effective_batch_bonus_km") double effectiveBatchBonusKm,
+            @JsonProperty("estimated_extra_wait_seconds") long estimatedExtraWaitSeconds,
+            @JsonProperty("delay_notice") String delayNotice,
             @JsonProperty("observed_at") Instant observedAt
     ) {
     }

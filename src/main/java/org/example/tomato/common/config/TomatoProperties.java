@@ -62,6 +62,8 @@ public class TomatoProperties {
         private long expiryPollMs = 1000;
         private long retryPollMs = 1000;
         private long staleRiderSweepMs = 10000;
+        private long noRiderCancelSeconds = 120;
+        private long noRiderSweepMs = 10000;
         private String topicEvents = "tomato.dispatch.events";
     }
 

@@ -15,6 +15,7 @@ public class DispatchScheduler {
 
     private final DispatchService dispatchService;
     private final RiderLocationService riderLocationService;
+    private final NoRiderRefundService noRiderRefundService;
 
     @Scheduled(fixedDelayString = "${tomato.dispatch.expiry-poll-ms:1000}")
     public void sweepExpiredOffers() {
@@ -47,6 +48,18 @@ public class DispatchScheduler {
             }
         } catch (Exception ex) {
             log.warn("Error during stale rider sweep: {}", ex.getMessage());
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${tomato.dispatch.no-rider-sweep-ms:10000}")
+    public void sweepNoRiderOrders() {
+        try {
+            int refunded = noRiderRefundService.cancelAndRefundTimedOutOrders(25);
+            if (refunded > 0) {
+                log.info("Auto-cancelled and refunded {} order(s) with no nearby rider", refunded);
+            }
+        } catch (Exception ex) {
+            log.warn("Error during no-rider auto-cancel/refund sweep: {}", ex.getMessage());
         }
     }
 }

@@ -90,6 +90,10 @@ public class SupportService {
         String systemPrompt = "You are Tomato delivery support. You MUST call the provided read-only tools "
                 + "(getOrderStatus, getTrackingSnapshot, getDelayReason) to retrieve live facts for order #" + orderId + ". "
                 + "Answer ONLY from tool results. Never invent order status, rider location, ETA, traffic, or delay causes. "
+                + "If payment_status is REFUNDED, clearly confirm the payment was refunded. "
+                + "During high demand or NO_RIDER_AVAILABLE, orders stay accepted while dispatch widens its search radius; "
+                + "if no rider is found within " + properties.getDispatch().getNoRiderCancelSeconds()
+                + " seconds, the order is automatically cancelled and refunded. "
                 + "If data is unavailable or delay reason is UNKNOWN, say so plainly.";
 
         List<Map<String, Object>> messages = new ArrayList<>();
@@ -225,8 +229,16 @@ public class SupportService {
             sb.append(" ETA is currently unavailable.");
         }
 
+        if (order.paymentStatus() == org.example.tomato.payment.PaymentStatus.REFUNDED) {
+            sb.append(" Payment of ").append(order.total()).append(" has been refunded.");
+        }
         if (delay.delayed()) {
             sb.append(" Observed delay reason: ").append(delay.reason()).append(".");
+            if (delay.reason() == DelayReason.NO_RIDER_AVAILABLE && !order.status().isTerminal()) {
+                sb.append(" Your order remains accepted while we widen the search radius; if no rider is found within ")
+                        .append(properties.getDispatch().getNoRiderCancelSeconds())
+                        .append(" seconds, it will be auto-cancelled and refunded.");
+            }
         } else if (delay.reason() == DelayReason.UNKNOWN) {
             sb.append(" No delay cause is currently recorded.");
         }

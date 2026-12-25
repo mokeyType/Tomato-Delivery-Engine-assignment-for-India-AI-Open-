@@ -414,6 +414,7 @@
         <span>Search Radius: <strong id="sgRadius">2.0 km</strong></span>
         <span>Batch Bonus: <strong id="sgBonus">0.5 km</strong></span>
       </div>
+      <div id="surgeNotice" style="display:none;width:100%;margin-top:8px;font-size:12.5px;color:#fbbf24;font-weight:500;"></div>
     </section>
 
     <!-- Security & Edge-Case Verification Cards -->
@@ -750,6 +751,16 @@
       document.getElementById('sgRatio').textContent = Number(s.surge_ratio).toFixed(2) + '×';
       document.getElementById('sgRadius').textContent = Number(s.effective_radius_km).toFixed(1) + ' km';
       document.getElementById('sgBonus').textContent = Number(s.effective_batch_bonus_km).toFixed(1) + ' km';
+      const notice = document.getElementById('surgeNotice');
+      if (notice) {
+        if (s.delay_notice) {
+          notice.textContent = '⚠ ' + s.delay_notice;
+          notice.style.display = 'block';
+          notice.style.color = s.surge_level === 'HIGH' ? '#f87171' : '#fbbf24';
+        } else {
+          notice.style.display = 'none';
+        }
+      }
     }
 
     function updateCheckCard(c) {
