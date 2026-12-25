@@ -280,9 +280,9 @@ public class DemoService {
                     }
                     Actor cust = customers.get(idx % customers.size());
                     Actor rest = restaurants.get(idx % restaurants.size());
-                    // Spread delivery points across a ~1.2 to ~3.2 km city radius so every order has a distinct route & ETA
+                    // Spread delivery points across a ~2.0 to ~5.5 km city radius (~11 km diameter) for realistic city-wide routes & ETAs
                     double angle = idx * 2.399963229728653;
-                    double distDeg = 0.011 + (0.018 * Math.sqrt((idx + 1.0) / ordersCount));
+                    double distDeg = 0.018 + (0.032 * Math.sqrt((idx + 1.0) / ordersCount));
                     double delLat = round6(BASE_LAT + distDeg * Math.sin(angle));
                     double delLng = round6(BASE_LNG + distDeg * Math.cos(angle));
                     double total = 199.0 + ((idx % 10) * 35.0);
@@ -610,8 +610,11 @@ public class DemoService {
                                 Set<Long> thisRunOrders,
                                 Set<Long> deliveredThisRun) {
         long lastPingMs = 0L;
-        double currLat = round6(BASE_LAT + ((riderIndex % 10) * 0.0012) - 0.004);
-        double currLng = round6(BASE_LNG + ((riderIndex / 10) * 0.0012) - 0.004);
+        // Spread riders across a ~3.4 km diameter matching the restaurant sectors (safely within 2 km initial dispatch radius)
+        double rAngle = riderIndex * 2.399963229728653 + 0.7;
+        double rDist = Math.min(0.015, 0.004 * Math.sqrt(riderIndex + 1.0));
+        double currLat = round6(BASE_LAT + rDist * Math.sin(rAngle));
+        double currLng = round6(BASE_LNG + rDist * Math.cos(rAngle));
         while (!stop.get()) {
             try {
                 long now = System.currentTimeMillis();

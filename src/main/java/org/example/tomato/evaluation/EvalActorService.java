@@ -113,15 +113,15 @@ public class EvalActorService {
     }
 
     /**
-     * Deterministic coordinate spread (~330 m to ~950 m) around the requested anchor point.
-     * Visibly distinct on maps while staying well inside the 2 km initial dispatch radius.
+     * Deterministic coordinate spread (~670 m to ~1.78 km) around the requested anchor point.
+     * Spreads restaurants and riders across multiple city sectors while staying inside the 2.0 km initial dispatch radius.
      */
     private double[] smallOffset(int index) {
         double angle = index * 2.399963229728653; // golden angle
-        double radiusDeg = 0.003 * Math.sqrt(index); // ~330m * sqrt(index)
+        double radiusDeg = 0.006 * Math.sqrt(index); // ~670m * sqrt(index)
         return new double[]{
-                Math.max(-0.009, Math.min(0.009, radiusDeg * Math.sin(angle))),
-                Math.max(-0.009, Math.min(0.009, radiusDeg * Math.cos(angle)))
+                Math.max(-0.016, Math.min(0.016, radiusDeg * Math.sin(angle))),
+                Math.max(-0.016, Math.min(0.016, radiusDeg * Math.cos(angle)))
         };
     }
 
