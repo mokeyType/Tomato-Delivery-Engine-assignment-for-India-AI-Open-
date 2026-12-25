@@ -4,11 +4,15 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.example.tomato.common.config.TomatoProperties;
 import org.example.tomato.common.util.GeoMath;
+import org.example.tomato.dispatch.OfferRepository;
 import org.example.tomato.dispatch.SurgeEvaluator;
+import org.example.tomato.order.OrderRepository;
 import org.example.tomato.payment.PaymentWebhookVerifier;
 import org.example.tomato.rider.RiderLocationService;
+import org.example.tomato.rider.RiderRepository;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -20,20 +24,24 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Runs an interactive live demo against this server's REAL HTTP endpoints so every step
@@ -49,17 +57,59 @@ public class DemoService {
 
     private static final double BASE_LAT = 30.7046;
     private static final double BASE_LNG = 76.7179;
+    // Strict memory caps keep replay buffer < ~1 MB on Render's 512 MB tier
+    private static final int MAX_BUFFERED_LOGS = 500;
+    private static final int MAX_BUFFERED_ORDERS = 500;
 
     private final TomatoProperties properties;
     private final ObjectMapper objectMapper;
     private final Environment environment;
     private final SurgeEvaluator surgeEvaluator;
     private final RiderLocationService riderLocationService;
-    private final Semaphore concurrencyGate = new Semaphore(2);
+    private final OrderRepository orderRepository;
+    private final OfferRepository offerRepository;
+    private final RiderRepository riderRepository;
+    private final TransactionTemplate transactionTemplate;
+    private final Semaphore concurrencyGate = new Semaphore(1);
+    private final AtomicReference<DemoSession> activeSession = new AtomicReference<>();
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
             .build();
+
+    public DemoStatus currentStatus() {
+        DemoSession session = activeSession.get();
+        if (session == null) {
+            return new DemoStatus(false, false, null, 0);
+        }
+        return new DemoStatus(session.running.get(), true, session.runId, session.ordersCount);
+    }
+
+    public boolean stopActiveDemo() {
+        DemoSession session = activeSession.get();
+        if (session == null || !session.running.get()) {
+            return false;
+        }
+        session.userStopped.set(true);
+        session.stopThreads.set(true);
+        publishEvent(session, "log", logLine("INFO",
+                "Stop requested — retiring demo riders and cancelling unfinished orders from this run..."));
+        return true;
+    }
+
+    public SseEmitter attachToActiveStream() {
+        DemoSession session = activeSession.get();
+        if (session == null) {
+            SseEmitter emitter = new SseEmitter(10_000L);
+            sendOne(emitter, "error", Map.of("message", "No active demo run to attach to."));
+            emitter.complete();
+            return emitter;
+        }
+        long sseTimeoutMs = Math.max(600_000L, session.sseTimeoutMs);
+        SseEmitter emitter = new SseEmitter(sseTimeoutMs);
+        attachSubscriber(session, emitter);
+        return emitter;
+    }
 
     public SseEmitter startDemoStream(int requestedOrders,
                                       int requestedRiders,
@@ -80,38 +130,39 @@ public class DemoService {
 
         long sseTimeoutMs = Math.max(600_000L, (durationSeconds * 1000L) + 300_000L);
         SseEmitter emitter = new SseEmitter(sseTimeoutMs);
-        Object emitterLock = new Object();
         if (!concurrencyGate.tryAcquire()) {
-            sendEvent(emitter, emitterLock, "error", Map.of(
-                    "message", "Another demo run is already in progress. Please wait a few seconds and retry."));
+            sendOne(emitter, "error", Map.of(
+                    "message", "Another demo run is already in progress. Reattaching or wait for it to finish."));
             emitter.complete();
             return emitter;
         }
+
+        DemoSession session = new DemoSession(UUID.randomUUID().toString().substring(0, 8), ordersCount, sseTimeoutMs);
+        activeSession.set(session);
+        attachSubscriber(session, emitter);
 
         String port = environment.getProperty("local.server.port", environment.getProperty("server.port", "8080"));
         String baseUrl = "http://127.0.0.1:" + port;
 
         executor.submit(() -> {
             try {
-                runDemoFlow(emitter, emitterLock, baseUrl, ordersCount, ridersCount, restaurantsCount,
+                runDemoFlow(session, baseUrl, ordersCount, ridersCount, restaurantsCount,
                         customersCount, capacity, durationSeconds,
                         simulateCancellations, simulateSecurityChecks, simulateAiSupport);
             } catch (Exception ex) {
                 log.warn("Live demo error: {}", ex.getMessage());
-                sendEvent(emitter, emitterLock, "log", logLine("ERROR", "Demo stopped: " + ex.getMessage()));
+                publishEvent(session, "log", logLine("ERROR", "Demo stopped: " + ex.getMessage()));
             } finally {
+                session.stopThreads.set(true);
+                session.running.set(false);
                 concurrencyGate.release();
-                try {
-                    emitter.complete();
-                } catch (Exception ignored) {
-                }
+                completeSubscribers(session);
             }
         });
         return emitter;
     }
 
-    private void runDemoFlow(SseEmitter emitter,
-                             Object emitterLock,
+    private void runDemoFlow(DemoSession session,
                              String baseUrl,
                              int ordersCount,
                              int ridersCount,
@@ -122,7 +173,8 @@ public class DemoService {
                              boolean simulateCancellations,
                              boolean simulateSecurityChecks,
                              boolean simulateAiSupport) throws Exception {
-        sendEvent(emitter, emitterLock, "demo_started", Map.of(
+        publishEvent(session, "demo_started", Map.of(
+                "run_id", session.runId,
                 "orders", ordersCount,
                 "riders", ridersCount,
                 "restaurants", restaurantsCount,
@@ -130,7 +182,7 @@ public class DemoService {
                 "duration_seconds", durationSeconds,
                 "timestamp", Instant.now().toString()
         ));
-        sendEvent(emitter, emitterLock, "log", logLine("INFO", "Calling POST /api/eval/actors to provision "
+        publishEvent(session, "log", logLine("INFO", "Calling POST /api/eval/actors to provision "
                 + ridersCount + " riders (cap " + capacity + "), " + restaurantsCount + " restaurants, "
                 + customersCount + " customers..."));
 
@@ -150,12 +202,12 @@ public class DemoService {
         List<Actor> restaurants = parseActors(actorsJson.get("restaurants"));
         List<Actor> customers = parseActors(actorsJson.get("customers"));
 
-        sendEvent(emitter, emitterLock, "actors_created", Map.of(
+        publishEvent(session, "actors_created", Map.of(
                 "riders", riders.size(),
                 "restaurants", restaurants.size(),
                 "customers", customers.size()
         ));
-        sendEvent(emitter, emitterLock, "log", logLine("OK",
+        publishEvent(session, "log", logLine("OK",
                 "Actors created & riders seeded into Redis GEO. Starting concurrent rider workers..."));
 
         AtomicInteger created = new AtomicInteger();
@@ -179,11 +231,11 @@ public class DemoService {
         }
 
         // Start background Surge monitor streaming real demand/supply every 1s
-        AtomicBoolean stopRiders = new AtomicBoolean(false);
+        AtomicBoolean stopRiders = session.stopThreads;
         executor.submit(() -> {
             while (!stopRiders.get()) {
                 try {
-                    sendEvent(emitter, emitterLock, "surge_update", surgeEvaluator.evaluateCurrent());
+                    publishEvent(session, "surge_update", surgeEvaluator.evaluateCurrent());
                     Thread.sleep(1000);
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
@@ -200,7 +252,7 @@ public class DemoService {
             final Actor rider = riders.get(ri);
             executor.submit(() -> {
                 try {
-                    runRiderWorker(emitter, emitterLock, baseUrl, rider, riderIndex, capacity,
+                    runRiderWorker(session, baseUrl, rider, riderIndex, capacity,
                             stopRiders, accepted, delivered, errors, capacityViolations,
                             offerLatenciesMs, readyTimeMs, orderPickupTarget, orderDeliveryTarget,
                             orderAssignedRiders, riderActiveCount, thisRunOrders, deliveredThisRun);
@@ -215,9 +267,16 @@ public class DemoService {
         ExecutorService orderPool = Executors.newFixedThreadPool(Math.min(8, ordersCount));
         CountDownLatch ordersDone = new CountDownLatch(ordersCount);
         for (int i = 0; i < ordersCount; i++) {
+            if (session.userStopped.get()) {
+                ordersDone.countDown();
+                continue;
+            }
             final int idx = i;
             orderPool.submit(() -> {
                 try {
+                    if (session.userStopped.get()) {
+                        return;
+                    }
                     Actor cust = customers.get(idx % customers.size());
                     Actor rest = restaurants.get(idx % restaurants.size());
                     // Spread delivery points across a ~1.2 to ~3.2 km city radius so every order has a distinct route & ETA
@@ -239,7 +298,7 @@ public class DemoService {
                     ));
                     if (createResp.statusCode() < 200 || createResp.statusCode() >= 300) {
                         errors.incrementAndGet();
-                        sendEvent(emitter, emitterLock, "log", logLine("ERROR",
+                        publishEvent(session, "log", logLine("ERROR",
                                 "Create order failed: HTTP " + createResp.statusCode()));
                         return;
                     }
@@ -265,8 +324,8 @@ public class DemoService {
                     placedEvt.put("drop_lng", delLng);
                     placedEvt.put("detail", "Total ₹" + (int) total);
                     placedEvt.put("timestamp", Instant.now().toString());
-                    sendEvent(emitter, emitterLock, "order_update", placedEvt);
-                    sendEvent(emitter, emitterLock, "log", taggedLog("PLACED", orderId,
+                    publishEvent(session, "order_update", placedEvt);
+                    publishEvent(session, "log", taggedLog("PLACED", orderId,
                             "Order #" + orderId + " placed (₹" + (int) total + ") — waiting for payment"));
 
                     // Edge-case check #1: Idempotency retry with identical Idempotency-Key returns same order ID
@@ -278,14 +337,18 @@ public class DemoService {
                         long dupOrderId = (dupResp.statusCode() >= 200 && dupResp.statusCode() < 300)
                                 ? objectMapper.readTree(dupResp.body()).get("id").asLong() : -1L;
                         boolean pass = dupOrderId == orderId;
-                        sendEvent(emitter, emitterLock, "check_result", Map.of(
+                        publishEvent(session, "check_result", Map.of(
                                 "name", "idempotency_retry",
                                 "label", "Duplicate Order Retry (Idempotency-Key)",
                                 "passed", pass,
                                 "detail", pass ? "Same Order #" + orderId + " returned (0 duplicates)" : "Unexpected ID: " + dupOrderId
                         ));
-                        sendEvent(emitter, emitterLock, "log", taggedLog(pass ? "OK" : "ERROR", orderId,
+                        publishEvent(session, "log", taggedLog(pass ? "OK" : "ERROR", orderId,
                                 "Idempotency check: retried Order #" + orderId + " -> got #" + dupOrderId));
+                    }
+
+                    if (session.userStopped.get()) {
+                        return;
                     }
 
                     // Realistic scenario: customer cancels in PLACED (~8% when ordersCount >= 4)
@@ -295,9 +358,9 @@ public class DemoService {
                                 Map.of("Authorization", "Bearer " + cust.token()));
                         if (cancelResp.statusCode() == 200) {
                             cancelled.incrementAndGet();
-                            emitOrderUpdate(emitter, emitterLock, orderId, "CANCELLED", "CANCELLED", "CLOSED",
+                            emitOrderUpdate(session, orderId, "CANCELLED", "CANCELLED", "CLOSED",
                                     null, null, null, null, "Cancelled by customer before payment");
-                            sendEvent(emitter, emitterLock, "log", taggedLog("CANCELLED", orderId,
+                            publishEvent(session, "log", taggedLog("CANCELLED", orderId,
                                     "Order #" + orderId + " cancelled by customer (PLACED)"));
                             return;
                         }
@@ -318,13 +381,13 @@ public class DemoService {
                                 "X-Signature", badSig
                         ));
                         boolean pass = forgedResp.statusCode() == 401;
-                        sendEvent(emitter, emitterLock, "check_result", Map.of(
+                        publishEvent(session, "check_result", Map.of(
                                 "name", "forged_webhook",
                                 "label", "Forged Payment Webhook Rejected",
                                 "passed", pass,
                                 "detail", "HTTP " + forgedResp.statusCode() + (pass ? " Unauthorized (blocked)" : " unexpected")
                         ));
-                        sendEvent(emitter, emitterLock, "log", taggedLog(pass ? "OK" : "ERROR", orderId,
+                        publishEvent(session, "log", taggedLog(pass ? "OK" : "ERROR", orderId,
                                 "Security check: forged HMAC webhook returned HTTP " + forgedResp.statusCode()));
                     }
 
@@ -335,14 +398,14 @@ public class DemoService {
                     ));
                     if (whResp.statusCode() != 200) {
                         errors.incrementAndGet();
-                        sendEvent(emitter, emitterLock, "log", taggedLog("ERROR", orderId,
+                        publishEvent(session, "log", taggedLog("ERROR", orderId,
                                 "Order #" + orderId + " payment webhook failed (HTTP " + whResp.statusCode() + ")"));
                         return;
                     }
                     paid.incrementAndGet();
-                    emitOrderUpdate(emitter, emitterLock, orderId, "PAID", "PLACED", "NOT_READY",
+                    emitOrderUpdate(session, orderId, "PAID", "PLACED", "NOT_READY",
                             null, null, null, null, "Payment confirmed (HMAC verified)");
-                    sendEvent(emitter, emitterLock, "log", taggedLog("PAID", orderId,
+                    publishEvent(session, "log", taggedLog("PAID", orderId,
                             "Order #" + orderId + " payment confirmed"));
 
                     // Edge-case check #3: Replayed webhook event ID MUST be rejected with 409
@@ -352,22 +415,26 @@ public class DemoService {
                                 "X-Signature", sig
                         ));
                         boolean pass = replayResp.statusCode() == 409;
-                        sendEvent(emitter, emitterLock, "check_result", Map.of(
+                        publishEvent(session, "check_result", Map.of(
                                 "name", "replay_webhook",
                                 "label", "Replayed Payment Webhook Rejected",
                                 "passed", pass,
                                 "detail", "HTTP " + replayResp.statusCode() + (pass ? " Conflict (deduplicated)" : " unexpected")
                         ));
-                        sendEvent(emitter, emitterLock, "log", taggedLog(pass ? "OK" : "ERROR", orderId,
+                        publishEvent(session, "log", taggedLog(pass ? "OK" : "ERROR", orderId,
                                 "Security check: replayed webhook event returned HTTP " + replayResp.statusCode()));
+                    }
+
+                    if (session.userStopped.get()) {
+                        return;
                     }
 
                     HttpResponse<String> accResp = sendJson("POST", baseUrl + "/api/orders/" + orderId + "/status",
                             "{\"status\":\"ACCEPTED\"}", Map.of("Authorization", "Bearer " + rest.token()));
                     if (accResp.statusCode() == 200) {
-                        emitOrderUpdate(emitter, emitterLock, orderId, "ACCEPTED", "ACCEPTED", "NOT_READY",
+                        emitOrderUpdate(session, orderId, "ACCEPTED", "ACCEPTED", "NOT_READY",
                                 null, null, null, null, "Restaurant #" + rest.id() + " started preparing");
-                        sendEvent(emitter, emitterLock, "log", taggedLog("ACCEPTED", orderId,
+                        publishEvent(session, "log", taggedLog("ACCEPTED", orderId,
                                 "Order #" + orderId + " accepted by Restaurant #" + rest.id() + " (preparing food)"));
                     }
 
@@ -378,12 +445,16 @@ public class DemoService {
                                 Map.of("Authorization", "Bearer " + rest.token()));
                         if (cancelResp.statusCode() == 200) {
                             cancelled.incrementAndGet();
-                            emitOrderUpdate(emitter, emitterLock, orderId, "CANCELLED", "CANCELLED", "CLOSED",
+                            emitOrderUpdate(session, orderId, "CANCELLED", "CANCELLED", "CLOSED",
                                     null, null, null, null, "Cancelled by restaurant (out of stock)");
-                            sendEvent(emitter, emitterLock, "log", taggedLog("CANCELLED", orderId,
+                            publishEvent(session, "log", taggedLog("CANCELLED", orderId,
                                     "Order #" + orderId + " cancelled by Restaurant #" + rest.id() + " (out of stock)"));
                             return;
                         }
+                    }
+
+                    if (session.userStopped.get()) {
+                        return;
                     }
 
                     HttpResponse<String> rdyResp = sendJson("POST", baseUrl + "/api/orders/" + orderId + "/status",
@@ -391,9 +462,9 @@ public class DemoService {
                     if (rdyResp.statusCode() == 200) {
                         ready.incrementAndGet();
                         readyTimeMs.put(orderId, System.currentTimeMillis());
-                        emitOrderUpdate(emitter, emitterLock, orderId, "READY", "READY", "WAITING",
+                        emitOrderUpdate(session, orderId, "READY", "READY", "WAITING",
                                 null, null, null, null, "Food ready — searching nearby rider");
-                        sendEvent(emitter, emitterLock, "log", taggedLog("READY", orderId,
+                        publishEvent(session, "log", taggedLog("READY", orderId,
                                 "Order #" + orderId + " is ready — queued via Kafka to find nearest rider"));
 
                         // Live AI Support tool-calling check on order #1
@@ -407,29 +478,29 @@ public class DemoService {
                                         askBody, Map.of("Authorization", "Bearer " + cust.token()));
                                 if (aiResp.statusCode() == 200) {
                                     JsonNode aiJson = objectMapper.readTree(aiResp.body());
-                                    sendEvent(emitter, emitterLock, "ai_support_result", Map.of(
+                                    publishEvent(session, "ai_support_result", Map.of(
                                             "order_id", orderId,
                                             "source", aiJson.path("source").asString("UNKNOWN"),
                                             "delay_reason", aiJson.path("delayReason").asString("UNKNOWN"),
                                             "tools_used", objectMapper.treeToValue(aiJson.path("tools_used"), List.class),
                                             "answer", aiJson.path("answer").asString("")
                                     ));
-                                    sendEvent(emitter, emitterLock, "log", taggedLog("OK", orderId,
+                                    publishEvent(session, "log", taggedLog("OK", orderId,
                                             "AI Support (" + aiJson.path("source").asString() + ") answered for Order #" + orderId));
                                 }
                             } catch (Exception aiEx) {
-                                sendEvent(emitter, emitterLock, "log", taggedLog("INFO", orderId,
+                                publishEvent(session, "log", taggedLog("INFO", orderId,
                                         "AI Support check skipped: " + aiEx.getMessage()));
                             }
                         }
                     } else {
                         errors.incrementAndGet();
-                        sendEvent(emitter, emitterLock, "log", taggedLog("ERROR", orderId,
+                        publishEvent(session, "log", taggedLog("ERROR", orderId,
                                 "Order #" + orderId + " failed to mark READY (HTTP " + rdyResp.statusCode() + ")"));
                     }
                 } catch (Exception ex) {
                     errors.incrementAndGet();
-                    sendEvent(emitter, emitterLock, "log", logLine("ERROR", "Order flow error: " + ex.getMessage()));
+                    publishEvent(session, "log", logLine("ERROR", "Order flow error: " + ex.getMessage()));
                 } finally {
                     ordersDone.countDown();
                 }
@@ -437,20 +508,27 @@ public class DemoService {
             long delayBetweenMs = durationSeconds > 0
                     ? Math.max(20L, (durationSeconds * 1000L) / Math.max(1, ordersCount))
                     : 60L;
-            Thread.sleep(delayBetweenMs); // stagger orders across chosen duration (or fast burst when 0s)
+            if (!session.userStopped.get()) {
+                Thread.sleep(delayBetweenMs); // stagger orders across chosen duration (or fast burst when 0s)
+            }
         }
         ordersDone.await();
         orderPool.shutdown();
 
-        sendEvent(emitter, emitterLock, "log", logLine("INFO",
-                ready.get() + " orders marked READY. Waiting for all deliveries to finish..."));
+        if (!session.userStopped.get()) {
+            publishEvent(session, "log", logLine("INFO",
+                    ready.get() + " orders marked READY. Waiting for all deliveries to finish..."));
+        }
 
-        // Wait until all ready orders are delivered (accounts for realistic multi-step travel time)
+        // Wait until all ready orders are delivered (or user clicks Stop Demo)
+        List<Long> riderIds = riders.stream().map(Actor::id).toList();
         try {
             long estTravelMs = (ordersCount * 8_000L) / Math.max(1, ridersCount);
             long drainBufferMs = Math.max(120_000L, estTravelMs + 90_000L);
             long deadlineMs = System.currentTimeMillis() + (durationSeconds * 1000L) + drainBufferMs;
-            while (delivered.get() < ready.get() && System.currentTimeMillis() < deadlineMs) {
+            while (!session.userStopped.get()
+                    && delivered.get() < ready.get()
+                    && System.currentTimeMillis() < deadlineMs) {
                 Thread.sleep(250);
             }
         } finally {
@@ -458,18 +536,23 @@ public class DemoService {
             ridersDone.await();
             // Immediately retire this demo run's riders from Redis GEO so the next demo run
             // never offers new orders to dead worker threads from this run (which would wait 30s to expire).
-            riderLocationService.removeRiders(riders.stream().map(Actor::id).toList());
+            riderLocationService.removeRiders(riderIds);
+            if (session.userStopped.get()) {
+                int cleaned = cleanupStoppedRun(thisRunOrders, riderIds);
+                cancelled.addAndGet(cleaned);
+            }
         }
 
         long duplicateAssignments = orderAssignedRiders.values().stream().filter(s -> s.size() > 1).count();
         double avgOfferMs = offerLatenciesMs.stream().mapToLong(Long::longValue).average().orElse(0.0);
 
-        sendEvent(emitter, emitterLock, "log", logLine("OK", "Demo completed: " + delivered.get() + "/" + ready.get()
+        String finishPrefix = session.userStopped.get() ? "Demo stopped & cleaned up: " : "Demo completed: ";
+        publishEvent(session, "log", logLine("OK", finishPrefix + delivered.get() + "/" + ready.get()
                 + " delivered | cancelled=" + cancelled.get()
                 + " | avg offer→accept=" + Math.round(avgOfferMs) + " ms | duplicates=" + duplicateAssignments
                 + " | capacity_violations=" + capacityViolations.get()));
 
-        sendEvent(emitter, emitterLock, "surge_update", surgeEvaluator.evaluateCurrent());
+        publishEvent(session, "surge_update", surgeEvaluator.evaluateCurrent());
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("created", created.get());
         summary.put("paid", paid.get());
@@ -481,11 +564,32 @@ public class DemoService {
         summary.put("avg_offer_ms", Math.round(avgOfferMs));
         summary.put("duplicate_assignments", duplicateAssignments);
         summary.put("capacity_violations", capacityViolations.get());
-        sendEvent(emitter, emitterLock, "demo_completed", summary);
+        summary.put("stopped", session.userStopped.get());
+        publishEvent(session, "demo_completed", summary);
     }
 
-    private void runRiderWorker(SseEmitter emitter,
-                                Object emitterLock,
+    private int cleanupStoppedRun(Set<Long> orderIds, List<Long> riderIds) {
+        try {
+            Instant now = Instant.now();
+            Integer cleaned = transactionTemplate.execute(status -> {
+                int cancelledOrders = 0;
+                if (orderIds != null && !orderIds.isEmpty()) {
+                    offerRepository.cancelPendingOffersForOrders(orderIds, now);
+                    cancelledOrders = orderRepository.cancelUnfinishedDemoOrders(orderIds, now);
+                }
+                if (riderIds != null && !riderIds.isEmpty()) {
+                    riderRepository.resetCapacities(riderIds);
+                }
+                return cancelledOrders;
+            });
+            return cleaned == null ? 0 : cleaned;
+        } catch (Exception ex) {
+            log.warn("Failed to clean up stopped demo run: {}", ex.getMessage());
+            return 0;
+        }
+    }
+
+    private void runRiderWorker(DemoSession session,
                                 String baseUrl,
                                 Actor rider,
                                 int riderIndex,
@@ -510,7 +614,7 @@ public class DemoService {
             try {
                 long now = System.currentTimeMillis();
                 if (now - lastPingMs >= 5000L) {
-                    if (sendLocation(baseUrl, rider, currLat, currLng, emitter, emitterLock)) {
+                    if (sendLocation(baseUrl, rider, currLat, currLng, session)) {
                         lastPingMs = now;
                     }
                 }
@@ -521,15 +625,18 @@ public class DemoService {
                     JsonNode offers = objectMapper.readTree(offersResp.body()).get("offers");
                     if (offers != null && offers.isArray()) {
                         for (JsonNode off : offers) {
+                            if (stop.get()) {
+                                return;
+                            }
                             long offerId = off.get("offer_id").asLong();
                             long orderId = off.get("order_id").asLong();
                             // Ignore stray offers belonging to orders created outside this demo run
                             if (!thisRunOrders.contains(orderId)) {
                                 continue;
                             }
-                            emitOrderUpdate(emitter, emitterLock, orderId, "OFFERED", "READY", "OFFERED",
+                            emitOrderUpdate(session, orderId, "OFFERED", "READY", "OFFERED",
                                     rider.id(), null, null, null, "Offered to Rider #" + rider.id());
-                            sendEvent(emitter, emitterLock, "log", taggedLog("OFFERED", orderId,
+                            publishEvent(session, "log", taggedLog("OFFERED", orderId,
                                     "Order #" + orderId + " offered to Delivery Partner #" + rider.id()));
 
                             HttpResponse<String> acceptResp = sendJson("POST",
@@ -549,9 +656,9 @@ public class DemoService {
                             if (readyAt != null) {
                                 offerLatenciesMs.add(System.currentTimeMillis() - readyAt);
                             }
-                            emitOrderUpdate(emitter, emitterLock, orderId, "ASSIGNED", "READY", "ASSIGNED",
+                            emitOrderUpdate(session, orderId, "ASSIGNED", "READY", "ASSIGNED",
                                     rider.id(), null, null, null, "Assigned to Rider #" + rider.id() + " (load " + load + "/" + capacity + ")");
-                            sendEvent(emitter, emitterLock, "log", taggedLog("ASSIGNED", orderId,
+                            publishEvent(session, "log", taggedLog("ASSIGNED", orderId,
                                     "Order #" + orderId + " assigned to Rider #" + rider.id() + " (carrying " + load + "/" + capacity + ")"));
 
                             double[] pickup = orderPickupTarget.getOrDefault(orderId, new double[]{BASE_LAT, BASE_LNG});
@@ -562,16 +669,19 @@ public class DemoService {
                             double startLat = currLat;
                             double startLng = currLng;
                             for (int step = 1; step <= toPickupSteps; step++) {
+                                if (stop.get()) {
+                                    return;
+                                }
                                 double frac = (double) step / toPickupSteps;
                                 currLat = round6(startLat + (pickup[0] - startLat) * frac);
                                 currLng = round6(startLng + (pickup[1] - startLng) * frac);
-                                sendLocation(baseUrl, rider, currLat, currLng, emitter, emitterLock);
+                                sendLocation(baseUrl, rider, currLat, currLng, session);
                                 double legKm = GeoMath.haversineKm(currLat, currLng, pickup[0], pickup[1])
                                         + GeoMath.haversineKm(pickup[0], pickup[1], drop[0], drop[1]);
                                 long etaPre = GeoMath.estimateEtaSeconds(legKm,
                                         properties.getTracking().getRoadDistanceFactor(),
                                         properties.getTracking().getAvgSpeedKmh());
-                                emitOrderUpdate(emitter, emitterLock, orderId, "ASSIGNED", "READY", "ASSIGNED",
+                                emitOrderUpdate(session, orderId, "ASSIGNED", "READY", "ASSIGNED",
                                         rider.id(), currLat, currLng, etaPre,
                                         "Rider #" + rider.id() + " heading to restaurant (ETA " + etaPre + "s)");
                                 Thread.sleep(1100);
@@ -584,10 +694,10 @@ public class DemoService {
                                         GeoMath.haversineKm(pickup[0], pickup[1], drop[0], drop[1]),
                                         properties.getTracking().getRoadDistanceFactor(),
                                         properties.getTracking().getAvgSpeedKmh());
-                                emitOrderUpdate(emitter, emitterLock, orderId, "PICKED_UP", "PICKED_UP", "ASSIGNED",
+                                emitOrderUpdate(session, orderId, "PICKED_UP", "PICKED_UP", "ASSIGNED",
                                         rider.id(), round6(pickup[0]), round6(pickup[1]), etaStart,
                                         "Rider #" + rider.id() + " picked up food — heading to customer");
-                                sendEvent(emitter, emitterLock, "log", taggedLog("PICKED_UP", orderId,
+                                publishEvent(session, "log", taggedLog("PICKED_UP", orderId,
                                         "Order #" + orderId + " picked up by Rider #" + rider.id() + " (ETA " + etaStart + "s)"));
 
                                 // Leg 2: move smoothly from restaurant -> customer in 4 GPS pings (~4.8s)
@@ -597,13 +707,13 @@ public class DemoService {
                                     double frac = (double) step / toDropSteps;
                                     currLat = round6(pickup[0] + (drop[0] - pickup[0]) * frac);
                                     currLng = round6(pickup[1] + (drop[1] - pickup[1]) * frac);
-                                    sendLocation(baseUrl, rider, currLat, currLng, emitter, emitterLock);
+                                    sendLocation(baseUrl, rider, currLat, currLng, session);
                                     if (step < toDropSteps) {
                                         double remKm = GeoMath.haversineKm(currLat, currLng, drop[0], drop[1]);
                                         long etaRem = GeoMath.estimateEtaSeconds(remKm,
                                                 properties.getTracking().getRoadDistanceFactor(),
                                                 properties.getTracking().getAvgSpeedKmh());
-                                        emitOrderUpdate(emitter, emitterLock, orderId, "IN_TRANSIT", "PICKED_UP", "ASSIGNED",
+                                        emitOrderUpdate(session, orderId, "IN_TRANSIT", "PICKED_UP", "ASSIGNED",
                                                 rider.id(), currLat, currLng, etaRem,
                                                 "Rider #" + rider.id() + " moving closer (" + Math.round(frac * 100) + "%, ETA " + etaRem + "s)");
                                     }
@@ -616,10 +726,10 @@ public class DemoService {
                                         delivered.incrementAndGet();
                                     }
                                     riderActiveCount.get(rider.id()).decrementAndGet();
-                                    emitOrderUpdate(emitter, emitterLock, orderId, "DELIVERED", "DELIVERED", "CLOSED",
+                                    emitOrderUpdate(session, orderId, "DELIVERED", "DELIVERED", "CLOSED",
                                             rider.id(), round6(drop[0]), round6(drop[1]), 0L,
                                             "Delivered by Rider #" + rider.id() + " — slot freed");
-                                    sendEvent(emitter, emitterLock, "log", taggedLog("DELIVERED", orderId,
+                                    publishEvent(session, "log", taggedLog("DELIVERED", orderId,
                                             "Order #" + orderId + " delivered by Rider #" + rider.id() + " ✓"));
                                 } else {
                                     errors.incrementAndGet();
@@ -639,8 +749,7 @@ public class DemoService {
         }
     }
 
-    private boolean sendLocation(String baseUrl, Actor rider, double lat, double lng,
-                                 SseEmitter emitter, Object emitterLock) {
+    private boolean sendLocation(String baseUrl, Actor rider, double lat, double lng, DemoSession session) {
         try {
             String body = objectMapper.writeValueAsString(Map.of("lat", round6(lat), "lng", round6(lng)));
             HttpResponse<String> resp = sendJson("POST", baseUrl + "/api/riders/" + rider.id() + "/location", body,
@@ -648,17 +757,17 @@ public class DemoService {
             if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
                 return true;
             }
-            sendEvent(emitter, emitterLock, "log", logLine("WARN",
+            publishEvent(session, "log", logLine("WARN",
                     "Rider #" + rider.id() + " location ping returned HTTP " + resp.statusCode()));
             return false;
         } catch (Exception ex) {
-            sendEvent(emitter, emitterLock, "log", logLine("WARN",
+            publishEvent(session, "log", logLine("WARN",
                     "Rider #" + rider.id() + " location ping failed: " + ex.getMessage()));
             return false;
         }
     }
 
-    private void emitOrderUpdate(SseEmitter emitter, Object lock, Long orderId, String stage, String status,
+    private void emitOrderUpdate(DemoSession session, Long orderId, String stage, String status,
                                  String dispatchState, Long riderId, Double lat, Double lng,
                                  Long etaSeconds, String detail) {
         Map<String, Object> evt = new LinkedHashMap<>();
@@ -672,14 +781,82 @@ public class DemoService {
         if (etaSeconds != null) evt.put("eta_seconds", etaSeconds);
         evt.put("detail", detail);
         evt.put("timestamp", Instant.now().toString());
-        sendEvent(emitter, lock, "order_update", evt);
+        publishEvent(session, "order_update", evt);
     }
 
-    private void sendEvent(SseEmitter emitter, Object lock, String name, Object payload) {
-        synchronized (lock) {
+    private void attachSubscriber(DemoSession session, SseEmitter emitter) {
+        emitter.onCompletion(() -> session.subscribers.remove(emitter));
+        emitter.onTimeout(() -> {
+            session.subscribers.remove(emitter);
+            emitter.complete();
+        });
+        emitter.onError(ex -> session.subscribers.remove(emitter));
+
+        List<BufferedEvent> replay;
+        boolean stillRunning;
+        synchronized (session.lock) {
+            replay = session.buildReplaySnapshot(objectMapper);
+            stillRunning = session.running.get();
+            if (stillRunning) {
+                session.subscribers.add(emitter);
+            }
+        }
+        for (BufferedEvent evt : replay) {
+            if (!sendSerialized(emitter, evt.name(), evt.json())) {
+                session.subscribers.remove(emitter);
+                return;
+            }
+        }
+        if (!stillRunning) {
             try {
-                emitter.send(SseEmitter.event().name(name).data(objectMapper.writeValueAsString(payload)));
+                emitter.complete();
             } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void publishEvent(DemoSession session, String name, Object payload) {
+        String json;
+        try {
+            json = objectMapper.writeValueAsString(payload);
+        } catch (Exception ex) {
+            return;
+        }
+        synchronized (session.lock) {
+            session.record(name, payload, json);
+        }
+        for (SseEmitter sub : session.subscribers) {
+            if (!sendSerialized(sub, name, json)) {
+                session.subscribers.remove(sub);
+            }
+        }
+    }
+
+    private void completeSubscribers(DemoSession session) {
+        List<SseEmitter> subs = new ArrayList<>(session.subscribers);
+        session.subscribers.clear();
+        for (SseEmitter sub : subs) {
+            try {
+                sub.complete();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void sendOne(SseEmitter emitter, String name, Object payload) {
+        try {
+            sendSerialized(emitter, name, objectMapper.writeValueAsString(payload));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private boolean sendSerialized(SseEmitter emitter, String name, String json) {
+        synchronized (emitter) {
+            try {
+                emitter.send(SseEmitter.event().name(name).data(json));
+                return true;
+            } catch (Exception ex) {
+                return false;
             }
         }
     }
@@ -723,6 +900,91 @@ public class DemoService {
 
     private double round6(double v) {
         return Math.round(v * 1_000_000.0) / 1_000_000.0;
+    }
+
+    public record DemoStatus(boolean running, boolean hasHistory, String runId, int ordersCount) {
+    }
+
+    private record BufferedEvent(String name, String json) {
+    }
+
+    private static final class DemoSession {
+        final String runId;
+        final int ordersCount;
+        final long sseTimeoutMs;
+        final Object lock = new Object();
+        final AtomicBoolean running = new AtomicBoolean(true);
+        final AtomicBoolean stopThreads = new AtomicBoolean(false);
+        final AtomicBoolean userStopped = new AtomicBoolean(false);
+        final CopyOnWriteArrayList<SseEmitter> subscribers = new CopyOnWriteArrayList<>();
+
+        String startedJson;
+        String actorsJson;
+        String lastSurgeJson;
+        String aiSupportJson;
+        String summaryJson;
+        final Map<String, String> checkJsons = new LinkedHashMap<>();
+        final Map<Long, Map<String, Object>> orderSnapshots = new LinkedHashMap<>();
+        final Deque<BufferedEvent> logBuffer = new ArrayDeque<>(MAX_BUFFERED_LOGS);
+
+        DemoSession(String runId, int ordersCount, long sseTimeoutMs) {
+            this.runId = runId;
+            this.ordersCount = ordersCount;
+            this.sseTimeoutMs = sseTimeoutMs;
+        }
+
+        @SuppressWarnings("unchecked")
+        void record(String name, Object payload, String json) {
+            switch (name) {
+                case "demo_started" -> startedJson = json;
+                case "actors_created" -> actorsJson = json;
+                case "surge_update" -> lastSurgeJson = json;
+                case "ai_support_result" -> aiSupportJson = json;
+                case "demo_completed" -> summaryJson = json;
+                case "check_result" -> {
+                    if (payload instanceof Map<?, ?> m && m.get("name") != null) {
+                        checkJsons.put(String.valueOf(m.get("name")), json);
+                    }
+                }
+                case "order_update" -> {
+                    if (payload instanceof Map<?, ?> raw && raw.get("order_id") instanceof Number oidNum) {
+                        long oid = oidNum.longValue();
+                        Map<String, Object> merged = orderSnapshots.computeIfAbsent(oid, k -> new LinkedHashMap<>());
+                        merged.putAll((Map<String, Object>) raw);
+                        if (orderSnapshots.size() > MAX_BUFFERED_ORDERS) {
+                            Long eldest = orderSnapshots.keySet().iterator().next();
+                            orderSnapshots.remove(eldest);
+                        }
+                    }
+                }
+                case "log" -> {
+                    if (logBuffer.size() >= MAX_BUFFERED_LOGS) {
+                        logBuffer.removeFirst();
+                    }
+                    logBuffer.addLast(new BufferedEvent(name, json));
+                }
+                default -> {
+                }
+            }
+        }
+
+        List<BufferedEvent> buildReplaySnapshot(ObjectMapper mapper) {
+            List<BufferedEvent> out = new ArrayList<>();
+            if (startedJson != null) out.add(new BufferedEvent("demo_started", startedJson));
+            if (actorsJson != null) out.add(new BufferedEvent("actors_created", actorsJson));
+            if (lastSurgeJson != null) out.add(new BufferedEvent("surge_update", lastSurgeJson));
+            for (String cj : checkJsons.values()) out.add(new BufferedEvent("check_result", cj));
+            if (aiSupportJson != null) out.add(new BufferedEvent("ai_support_result", aiSupportJson));
+            for (Map<String, Object> snapshot : orderSnapshots.values()) {
+                try {
+                    out.add(new BufferedEvent("order_update", mapper.writeValueAsString(snapshot)));
+                } catch (Exception ignored) {
+                }
+            }
+            out.addAll(logBuffer);
+            if (summaryJson != null) out.add(new BufferedEvent("demo_completed", summaryJson));
+            return out;
+        }
     }
 
     private record Actor(Long id, String token) {

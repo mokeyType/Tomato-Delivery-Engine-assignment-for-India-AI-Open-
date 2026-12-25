@@ -2,10 +2,12 @@ package org.example.tomato.dispatch;
 
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -56,4 +58,15 @@ public interface OfferRepository extends JpaRepository<Offer, Long> {
     boolean existsByOrderIdAndStatus(Long orderId, OfferStatus status);
 
     List<Offer> findByOrderIdOrderByCreatedAtDesc(Long orderId);
+
+    @Modifying
+    @Query("""
+            UPDATE Offer o
+            SET o.status = 'CANCELLED',
+                o.resolvedAt = :now,
+                o.resolutionReason = 'DEMO_STOPPED'
+            WHERE o.orderId IN :orderIds
+              AND o.status = 'PENDING'
+            """)
+    int cancelPendingOffersForOrders(@Param("orderIds") Collection<Long> orderIds, @Param("now") Instant now);
 }

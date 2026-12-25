@@ -3,6 +3,7 @@ package org.example.tomato.order;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -53,4 +54,16 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
     default Instant currentDatabaseTime() {
         return rawCurrentUtcDateTime().toInstant(ZoneOffset.UTC);
     }
+
+    @Modifying
+    @Query("""
+            UPDATE Order o
+            SET o.status = 'CANCELLED',
+                o.dispatchState = 'CLOSED',
+                o.cancelledAt = :now,
+                o.cancellationReason = 'DEMO_STOPPED'
+            WHERE o.id IN :orderIds
+              AND o.status IN ('PLACED', 'ACCEPTED', 'READY')
+            """)
+    int cancelUnfinishedDemoOrders(@Param("orderIds") Collection<Long> orderIds, @Param("now") Instant now);
 }

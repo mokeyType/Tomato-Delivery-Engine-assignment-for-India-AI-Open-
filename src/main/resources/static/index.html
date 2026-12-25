@@ -103,6 +103,13 @@
     }
     button.run-btn:hover:not(:disabled) { background: var(--accent-hover); }
     button.run-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    button.stop-btn {
+      background: transparent; color: #f87171; border: 1px solid #f87171; border-radius: 10px;
+      padding: 10px 18px; font-size: 14px; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 6px; transition: background 0.15s, opacity 0.15s;
+    }
+    button.stop-btn:hover:not(:disabled) { background: rgba(248, 113, 113, 0.14); }
+    button.stop-btn:disabled { opacity: 0.35; cursor: not-allowed; }
     .status-note { font-size: 12.5px; color: var(--muted); margin-top: 10px; }
     .status-note.warn { color: #fbbf24; }
     .status-note.ok { color: #4ade80; }
@@ -384,6 +391,7 @@
           <input id="durationInput" type="number" min="0" value="10" title="0 = burst mode; e.g. 120 = spread orders evenly over 2 minutes" />
         </div>
         <button id="runBtn" class="run-btn" onclick="startDemo()">▶ Run Live Demo</button>
+        <button id="stopBtn" class="stop-btn" onclick="stopDemo()" disabled>■ Stop Demo</button>
       </div>
       <div class="toggles">
         <label><input id="chkCancel" type="checkbox" checked /> Simulate cancellations (customer & restaurant)</label>
@@ -545,20 +553,43 @@
     async function checkStatus() {
       const note = document.getElementById('statusNote');
       const btn = document.getElementById('runBtn');
+      const stopBtn = document.getElementById('stopBtn');
       try {
         const res = await fetch('/api/demo/status');
         const data = await res.json();
-        if (data.enabled) {
-          note.textContent = 'Ready — connected to live MySQL, Redis & Kafka (EVAL_ENABLED=true).';
-          note.className = 'status-note ok';
-          btn.disabled = false;
-        } else {
+        if (!data.enabled) {
           note.textContent = 'Demo disabled. Start the server with EVAL_ENABLED=true to run live.';
           note.className = 'status-note warn';
           btn.disabled = true;
+          stopBtn.disabled = true;
+        } else if (data.running) {
+          note.textContent = `Reconnected to running demo (${data.orders_count} orders) — live updates resumed.`;
+          note.className = 'status-note ok';
+          connectDemoStream('/api/demo/stream?attach=true', true);
+        } else {
+          note.textContent = 'Ready — connected to live MySQL, Redis & Kafka (EVAL_ENABLED=true).';
+          note.className = 'status-note ok';
+          btn.disabled = false;
+          stopBtn.disabled = true;
         }
       } catch {
         note.textContent = 'Could not reach /api/demo/status.';
+        note.className = 'status-note warn';
+      }
+    }
+
+    async function stopDemo() {
+      const stopBtn = document.getElementById('stopBtn');
+      const note = document.getElementById('statusNote');
+      stopBtn.disabled = true;
+      stopBtn.textContent = 'Stopping...';
+      try {
+        const res = await fetch('/api/demo/stop', { method: 'POST' });
+        const data = await res.json();
+        note.textContent = data.message || 'Stop requested.';
+        note.className = 'status-note warn';
+      } catch {
+        note.textContent = 'Could not reach /api/demo/stop.';
         note.className = 'status-note warn';
       }
     }
@@ -743,11 +774,7 @@
       document.getElementById('aiBox').style.display = 'none';
     }
 
-    function startDemo() {
-      if (eventSource) {
-        eventSource.close();
-        eventSource = null;
-      }
+    function resetDemoUi() {
       orderState.clear();
       eventCount = 0;
       resetCheckCards();
@@ -761,21 +788,25 @@
       document.getElementById('kpiCap').textContent = '0';
       document.getElementById('kpiErr').textContent = '0';
       ['kpiCreated','kpiReady','kpiAccepted','kpiDelivered','kpiCancelled'].forEach(id => document.getElementById(id).textContent = '0');
+    }
 
-      const orders = Math.max(1, Number(document.getElementById('ordersInput').value) || 10);
-      const riders = Math.max(1, Number(document.getElementById('ridersInput').value) || 5);
-      const restaurants = Math.max(1, Number(document.getElementById('restaurantsInput').value) || 3);
-      const capacity = Math.max(1, Number(document.getElementById('capInput').value) || 2);
-      const durationSeconds = Math.max(0, Number(document.getElementById('durationInput').value) || 0);
-      const simCancel = document.getElementById('chkCancel').checked;
-      const simSec = document.getElementById('chkSec').checked;
-      const simAi = document.getElementById('chkAi').checked;
-
+    function connectDemoStream(url, shouldReset) {
+      if (eventSource) {
+        eventSource.close();
+        eventSource = null;
+      }
+      if (shouldReset) {
+        resetDemoUi();
+      }
       const btn = document.getElementById('runBtn');
+      const stopBtn = document.getElementById('stopBtn');
+      const note = document.getElementById('statusNote');
       btn.disabled = true;
       btn.textContent = 'Running Live Demo...';
+      stopBtn.disabled = false;
+      stopBtn.textContent = '■ Stop Demo';
 
-      eventSource = new EventSource(`/api/demo/stream?orders=${orders}&riders=${riders}&restaurants=${restaurants}&capacity=${capacity}&durationSeconds=${durationSeconds}&simulateCancellations=${simCancel}&simulateSecurityChecks=${simSec}&simulateAiSupport=${simAi}`);
+      eventSource = new EventSource(url);
 
       eventSource.addEventListener('surge_update', e => updateSurge(JSON.parse(e.data)));
       eventSource.addEventListener('check_result', e => updateCheckCard(JSON.parse(e.data)));
@@ -812,9 +843,15 @@
         document.getElementById('kpiCap').className = 'val ' + (s.capacity_violations === 0 ? 'green' : 'red');
         document.getElementById('kpiErr').textContent = s.errors;
         document.getElementById('kpiErr').className = 'val ' + (s.errors === 0 ? 'green' : 'red');
-        eventSource.close();
+        if (eventSource) eventSource.close();
         btn.disabled = false;
         btn.textContent = '▶ Run Live Demo';
+        stopBtn.disabled = true;
+        stopBtn.textContent = '■ Stop Demo';
+        note.textContent = s.stopped
+          ? 'Demo stopped — riders retired & unfinished orders cleaned up.'
+          : 'Demo completed — ready to run again.';
+        note.className = s.stopped ? 'status-note warn' : 'status-note ok';
       });
 
       eventSource.addEventListener('error', (e) => {
@@ -826,7 +863,21 @@
         if (eventSource) eventSource.close();
         btn.disabled = false;
         btn.textContent = '▶ Run Live Demo';
+        stopBtn.disabled = true;
+        stopBtn.textContent = '■ Stop Demo';
       });
+    }
+
+    function startDemo() {
+      const orders = Math.max(1, Number(document.getElementById('ordersInput').value) || 10);
+      const riders = Math.max(1, Number(document.getElementById('ridersInput').value) || 5);
+      const restaurants = Math.max(1, Number(document.getElementById('restaurantsInput').value) || 3);
+      const capacity = Math.max(1, Number(document.getElementById('capInput').value) || 2);
+      const durationSeconds = Math.max(0, Number(document.getElementById('durationInput').value) || 0);
+      const simCancel = document.getElementById('chkCancel').checked;
+      const simSec = document.getElementById('chkSec').checked;
+      const simAi = document.getElementById('chkAi').checked;
+      connectDemoStream(`/api/demo/stream?orders=${orders}&riders=${riders}&restaurants=${restaurants}&capacity=${capacity}&durationSeconds=${durationSeconds}&simulateCancellations=${simCancel}&simulateSecurityChecks=${simSec}&simulateAiSupport=${simAi}`, true);
     }
 
     // ====== Live Swiggy/Zomato-style Leaflet Map ======

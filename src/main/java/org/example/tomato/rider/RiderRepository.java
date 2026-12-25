@@ -5,6 +5,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.Optional;
 
 public interface RiderRepository extends JpaRepository<Rider, Long> {
@@ -50,4 +51,13 @@ public interface RiderRepository extends JpaRepository<Rider, Long> {
               AND r.occupiedCapacity > 0
             """)
     int releaseOccupiedSlot(@Param("id") Long id);
+
+    @Modifying
+    @Query("""
+            UPDATE Rider r
+            SET r.reservedCapacity = 0,
+                r.occupiedCapacity = 0
+            WHERE r.id IN :riderIds
+            """)
+    int resetCapacities(@Param("riderIds") Collection<Long> riderIds);
 }
