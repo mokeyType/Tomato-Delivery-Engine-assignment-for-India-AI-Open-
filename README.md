@@ -6,7 +6,7 @@ Spring Boot modular monolith backend for food delivery supporting 50,000 orders/
 - **Java 17+ (compiled on JDK 21) / Spring Boot 4.2.1** (`webmvc`, `data-jpa`, `security`, `validation`, `actuator`, `data-redis`, `kafka`, `flyway`)
 - **MySQL 8.0.16+ (InnoDB, UTC, `READ_COMMITTED`)** — authoritative 9-table schema managed by Flyway (`V1__initial_schema.sql`, `ddl-auto=validate`)
 - **Redis 7** — `riders:geo` (GEO sorted set), `riders:last_seen` (server ms timestamps), `rider:{id}:availability` (advisory cache), `tracking:events` (Pub/Sub SSE fanout)
-- **Apache Kafka** — asynchronous dispatch & tracking events (`tomato.dispatch.events`, 3 partitions, pre-created via `KafkaTopicConfig`)
+- **Apache Kafka** — asynchronous dispatch & tracking events (`tomato.dispatch.events`, 2 partitions, pre-created via `KafkaTopicConfig`)
 - **OpenAPI / Swagger UI** — `/docs`
 - **Live Demo Console** — `/` *(zero-dependency built-in UI powered by SSE when `EVAL_ENABLED=true`)*
 
