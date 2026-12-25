@@ -1,8 +1,15 @@
 FROM maven:3.9-eclipse-temurin-21-alpine AS build
 WORKDIR /app
+RUN printf '%s\n' \
+  '<settings><mirrors><mirror>' \
+  '<id>google-maven-central</id>' \
+  '<name>GCS Maven Central mirror</name>' \
+  '<url>https://maven-central.storage-download.googleapis.com/maven2/</url>' \
+  '<mirrorOf>central</mirrorOf>' \
+  '</mirror></mirrors></settings>' > /tmp/maven-settings.xml
 COPY pom.xml .
 COPY src src
-RUN mvn -B -q -DskipTests -Daether.connector.http.retryHandler.count=5 package
+RUN mvn -B -q -s /tmp/maven-settings.xml -DskipTests -Daether.connector.http.retryHandler.count=5 package
 
 FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
