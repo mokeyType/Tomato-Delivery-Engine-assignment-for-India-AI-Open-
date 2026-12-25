@@ -56,6 +56,7 @@ public class SecurityConfig {
                         // Required so SSE async completion/timeout dispatches do not trigger spurious Access Denied
                         .dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll()
                         .requestMatchers(HttpMethod.GET, "/", "/index.html", "/favicon.ico", "/health", "/actuator/health", "/actuator/health/**").permitAll()
+                        .requestMatchers(HttpMethod.HEAD, "/", "/index.html", "/favicon.ico", "/health", "/actuator/health", "/actuator/health/**").permitAll()
                         .requestMatchers("/docs", "/docs/**", "/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**").permitAll()
                         .requestMatchers("/api/auth/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/demo/status", "/api/demo/stream").permitAll()
