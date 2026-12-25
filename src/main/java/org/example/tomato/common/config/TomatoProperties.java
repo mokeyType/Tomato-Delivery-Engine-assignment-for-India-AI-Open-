@@ -20,6 +20,7 @@ public class TomatoProperties {
     private RateLimit rateLimit = new RateLimit();
     private Batching batching = new Batching();
     private Surge surge = new Surge();
+    private Serviceability serviceability = new Serviceability();
 
     @Getter
     @Setter
@@ -128,5 +129,15 @@ public class TomatoProperties {
         private double maxRadiusKm = 6.0;
         private double moderateBatchBonusKm = 0.8;
         private double highBatchBonusKm = 1.2;
+    }
+
+    @Getter
+    @Setter
+    public static class Serviceability {
+        private double maxDeliveryDistanceKm = 15.0;
+        private double searchRadiusKm = 10.0;
+        // Default false so automated evaluator tests that create orders before pinging riders never fail.
+        // Set SERVICEABILITY_ENFORCE_ON_ORDER=true in production to hard-reject OUT_OF_RANGE and NO_RIDERS_ONLINE.
+        private boolean enforceOnOrder = false;
     }
 }

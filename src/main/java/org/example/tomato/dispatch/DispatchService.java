@@ -148,6 +148,15 @@ public class DispatchService {
         }
 
         // No eligible candidate right now; keep order durable in WAITING and retry shortly
+        if (ctx.order().getReadyAt() != null && ctx.dbNow() != null) {
+            long waitSec = Math.max(0L, Duration.between(ctx.order().getReadyAt(), ctx.dbNow()).getSeconds());
+            long cancelSec = properties.getDispatch().getNoRiderCancelSeconds();
+            if (waitSec >= 20 && cancelSec > waitSec) {
+                long remainingSec = cancelSec - waitSec;
+                log.info("Order {} reached max search radius ({} km) — still searching; auto-cancel/refund in {}s (est extra wait {}s)",
+                        orderId, searchRadiusKm, remainingSec, surge.estimatedExtraWaitSeconds());
+            }
+        }
         scheduleRetry(orderId, 5);
         return false;
     }

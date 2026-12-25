@@ -16,12 +16,27 @@ import org.springframework.web.bind.annotation.*;
 public class OrderController {
 
     private final OrderService orderService;
+    private final ServiceabilityService serviceabilityService;
+
+    @GetMapping("/serviceability")
+    @Operation(summary = "Check delivery distance, nearby online rider availability, surge level, and ETA before placing an order")
+    public ResponseEntity<ServiceabilityService.ServiceabilityResponse> checkServiceability(
+            @RequestParam("restaurant_id") Long restaurantId,
+            @RequestParam double lat,
+            @RequestParam double lng) {
+        return ResponseEntity.ok(serviceabilityService.check(restaurantId, lat, lng));
+    }
 
     @PostMapping
     @Operation(summary = "Create an order idempotently (requires Idempotency-Key header)")
     public ResponseEntity<OrderDtos.OrderResponse> createOrder(
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody OrderDtos.CreateOrderRequest request) {
+        serviceabilityService.assertServiceableIfEnforced(
+                request.restaurantId(),
+                request.deliveryLocation().lat().doubleValue(),
+                request.deliveryLocation().lng().doubleValue()
+        );
         OrderDtos.OrderResponse response = orderService.createOrder(SecurityUtils.currentUser(), idempotencyKey, request);
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
