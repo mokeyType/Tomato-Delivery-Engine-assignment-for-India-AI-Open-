@@ -245,8 +245,8 @@ public class DemoService {
             }
         });
 
-        // Start rider workers in PARALLEL so orders get offered, accepted, and delivered concurrently
-        long pollSleepMs = Math.max(500L, Math.min(2000L, riders.size() * 30L));
+        // Start rider workers in PARALLEL with staggered polling so big fleets don't spike 200 req/s at t=0
+        long pollSleepMs = Math.max(500L, Math.min(4000L, riders.size() * 40L));
         CountDownLatch ridersDone = new CountDownLatch(riders.size());
         for (int ri = 0; ri < riders.size(); ri++) {
             final int riderIndex = ri;
@@ -265,7 +265,7 @@ public class DemoService {
 
         // Place orders, pay via signed HMAC webhook, accept, mark READY concurrently with active riders
         String secret = properties.getPayment().getWebhookSecret();
-        ExecutorService orderPool = Executors.newFixedThreadPool(Math.min(8, ordersCount));
+        ExecutorService orderPool = Executors.newFixedThreadPool(Math.min(6, ordersCount));
         CountDownLatch ordersDone = new CountDownLatch(ordersCount);
         for (int i = 0; i < ordersCount; i++) {
             if (session.userStopped.get()) {
@@ -609,7 +609,18 @@ public class DemoService {
                                 ConcurrentHashMap<Long, AtomicInteger> riderActiveCount,
                                 Set<Long> thisRunOrders,
                                 Set<Long> deliveredThisRun) {
-        long lastPingMs = 0L;
+        // EvalActorService already seeded every rider in Redis GEO at t=0; stagger 5s pings & initial offer polls
+        // across the window so 100 riders don't fire a thundering-herd spike of 200 requests simultaneously.
+        long lastPingMs = System.currentTimeMillis() - ((riderIndex % 5) * 1000L);
+        try {
+            long startJitterMs = Math.min(4000L, riderIndex * 40L);
+            if (startJitterMs > 0L) {
+                Thread.sleep(startJitterMs);
+            }
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return;
+        }
         // Spread riders across a ~3.4 km diameter matching the restaurant sectors (safely within 2 km initial dispatch radius)
         double rAngle = riderIndex * 2.399963229728653 + 0.7;
         double rDist = Math.min(0.015, 0.004 * Math.sqrt(riderIndex + 1.0));
@@ -885,7 +896,7 @@ public class DemoService {
     }
 
     private HttpResponse<String> sendJson(String method, String url, String body, Map<String, String> headers) throws Exception {
-        HttpRequest.Builder b = HttpRequest.newBuilder().uri(URI.create(url)).timeout(Duration.ofSeconds(10));
+        HttpRequest.Builder b = HttpRequest.newBuilder().uri(URI.create(url)).timeout(Duration.ofSeconds(30));
         headers.forEach(b::header);
         if (body != null && ("POST".equals(method) || "PUT".equals(method))) {
             b.header("Content-Type", "application/json");
@@ -897,7 +908,7 @@ public class DemoService {
     }
 
     private HttpResponse<String> sendRaw(String method, String url, byte[] body, Map<String, String> headers) throws Exception {
-        HttpRequest.Builder b = HttpRequest.newBuilder().uri(URI.create(url)).timeout(Duration.ofSeconds(10));
+        HttpRequest.Builder b = HttpRequest.newBuilder().uri(URI.create(url)).timeout(Duration.ofSeconds(30));
         headers.forEach(b::header);
         b.method(method, HttpRequest.BodyPublishers.ofByteArray(body));
         return httpClient.send(b.build(), HttpResponse.BodyHandlers.ofString());
