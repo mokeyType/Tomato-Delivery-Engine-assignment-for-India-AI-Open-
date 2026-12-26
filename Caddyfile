@@ -1,0 +1,6 @@
+{$TOMATO_DOMAIN} {
+    reverse_proxy app:8080 {
+        # Keep SSE live tracking & demo streams unbuffered
+        flush_interval -1
+    }
+}

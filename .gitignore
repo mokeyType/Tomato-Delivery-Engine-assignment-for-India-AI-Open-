@@ -8,6 +8,7 @@ target/
 .env
 .env.*
 !.env.example
+!.env.prod.example
 .env.local
 .env.*.local
 *.pem
