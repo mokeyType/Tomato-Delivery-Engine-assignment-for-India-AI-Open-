@@ -2,10 +2,10 @@
 
 Spring Boot modular monolith backend for food delivery supporting 50,000 orders/day in one city with JWT auth, idempotent order creation, signed payment webhooks, Redis GEO rider tracking, transactional outbox + Kafka asynchronous dispatch, MySQL InnoDB row-locked assignments, SSE live tracking with ETA, grounded AI support, pre-order serviceability, auto-cancel/refund, and all 3 bonus features (per-actor rate limiting, route-aware batching, surge-aware assignment).
 
-- **Live Deployment (Oracle Cloud Mumbai, HTTPS):** `https://92-4-82-4.sslip.io`
-- **Live Demo Console:** `https://92-4-82-4.sslip.io/` *(powered by SSE when `EVAL_ENABLED=true`)*
-- **Swagger / OpenAPI Docs:** `https://92-4-82-4.sslip.io/docs` *(raw spec: `/v3/api-docs`)*
-- **Health Check:** `https://92-4-82-4.sslip.io/health` *(accepts `GET` and `HEAD`)*
+- **Live Deployment (Stable HTTPS Proxy → Oracle Cloud Mumbai VM):** `https://tomato-api.asmehta668.workers.dev`
+- **Live Demo Console:** `https://tomato-api.asmehta668.workers.dev/` *(powered by SSE when `EVAL_ENABLED=true`)*
+- **Swagger / OpenAPI Docs:** `https://tomato-api.asmehta668.workers.dev/docs` *(raw spec: `/v3/api-docs`)*
+- **Health Check:** `https://tomato-api.asmehta668.workers.dev/health` *(accepts `GET` and `HEAD`)*
 - **Architecture & Trade-offs:** See [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Stack
@@ -46,7 +46,7 @@ No hardcoded passwords are committed to this repository.
 - **Admin account (optional seed):** Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in your environment; `AdminSeeder` creates the `ADMIN` account on startup if absent.
 - **Automated test actors (`RIDER`, `RESTAURANT`, `CUSTOMER`):** Enable `EVAL_ENABLED=true` and call:
   ```bash
-  curl -X POST https://92-4-82-4.sslip.io/api/eval/actors \
+  curl -X POST https://tomato-api.asmehta668.workers.dev/api/eval/actors \
     -H "Content-Type: application/json" \
     -d '{"riders":2,"restaurants":1,"customers":1,"near":{"lat":30.7046,"lng":76.7179},"rider_capacity":2}'
   ```
@@ -61,7 +61,7 @@ No hardcoded passwords are committed to this repository.
 TOMATO_LIVE_TESTS=true ./mvnw -Dtest=LiveStackRaceIntegrationTest test
 
 # Load & moving-rider simulator (G2)
-python scripts/simulator.py --base-url https://92-4-82-4.sslip.io --orders 200 --riders 100 --customers 100 --restaurants 10 --duration 120
+python scripts/simulator.py --base-url https://tomato-api.asmehta668.workers.dev --orders 200 --riders 100 --customers 100 --restaurants 10 --duration 120
 python scripts/simulator.py --base-url http://localhost:8080 --orders 300 --riders 100 --customers 200 --restaurants 10 --duration 120
 ```
 
@@ -120,7 +120,7 @@ python scripts/simulator.py --base-url http://localhost:8080 --orders 300 --ride
 
 ## Live Tracking Protocol (SSE)
 ```bash
-curl -N -H "Authorization: Bearer <JWT>" https://92-4-82-4.sslip.io/api/orders/<ORDER_ID>/track
+curl -N -H "Authorization: Bearer <JWT>" https://tomato-api.asmehta668.workers.dev/api/orders/<ORDER_ID>/track
 ```
 - Initial `SNAPSHOT` event emitted immediately, followed by `STATUS_UPDATE`, `ASSIGNMENT_UPDATE`, and `LOCATION_UPDATE` events.
 - 15-second comment heartbeats, 30-minute timeout, `X-Accel-Buffering: no`, `spring.jpa.open-in-view=false`, and `DispatcherType.ASYNC` permitted.
@@ -148,4 +148,4 @@ Canonical 7 delay reasons: `PAYMENT_PENDING`, `RESTAURANT_DELAY`, `NO_RIDER_AVAI
 - **Key areas assisted & verified:**
   - Scaffolding M1–M7 modules, Flyway `V1`/`V2`, bonus features (batching, surge, per-actor rate limiting), serviceability, and no-rider auto-cancel/refund.
   - Debugging real production issues: Hibernate 7 `FOR UPDATE OF <alias>` on TiDB, missing `FOR UPDATE SKIP LOCKED`, IST/UTC mismatch, Redis `executePipelined` JDK proxy cast, Render `429` Maven mirror, Render `512 MB` Metaspace OOM, UptimeRobot `HEAD /health`, N+1 dispatch query, 100-rider thundering herd, and Oracle KRaft listener configuration.
-  - Automated verification: `52/52` unit & race tests passing; live end-to-end contract audit verified on `https://92-4-82-4.sslip.io` (`459 ms` dispatch latency); git history scanned (`0` secrets committed).
+  - Automated verification: `52/52` unit & race tests passing; live end-to-end contract audit verified both directly on the Oracle VM (`459 ms` dispatch latency) and through the Cloudflare Worker proxy (`https://tomato-api.asmehta668.workers.dev`, `1,525 ms` end-to-end including public proxy RTT); git history scanned (`0` secrets committed).

@@ -20,7 +20,7 @@ import uuid
 
 
 def http_json(method: str, url: str, payload=None, headers=None, raw_body: bytes = None, timeout: int = 15):
-    hdrs = {"Accept": "application/json"}
+    hdrs = {"Accept": "application/json", "User-Agent": "TomatoSimulator/1.0"}
     if headers:
         hdrs.update(headers)
     data = raw_body
