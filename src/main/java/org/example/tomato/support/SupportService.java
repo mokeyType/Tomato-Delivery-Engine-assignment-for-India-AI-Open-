@@ -90,11 +90,14 @@ public class SupportService {
         String systemPrompt = "You are Tomato delivery support. You MUST call the provided read-only tools "
                 + "(getOrderStatus, getTrackingSnapshot, getDelayReason) to retrieve live facts for order #" + orderId + ". "
                 + "Answer ONLY from tool results. Never invent order status, rider location, ETA, traffic, or delay causes. "
+                + "Whenever eta_seconds is present (non-null) in getTrackingSnapshot, ALWAYS include the estimated ETA clearly "
+                + "(in minutes and seconds if 60s or more, otherwise in seconds). "
                 + "If payment_status is REFUNDED, clearly confirm the payment was refunded. "
                 + "During high demand or NO_RIDER_AVAILABLE, orders stay accepted while dispatch widens its search radius; "
                 + "if no rider is found within " + properties.getDispatch().getNoRiderCancelSeconds()
                 + " seconds, the order is automatically cancelled and refunded. "
-                + "If data is unavailable or delay reason is UNKNOWN, say so plainly.";
+                + "If data is unavailable or delay reason is UNKNOWN, say so plainly. "
+                + "Write in plain natural sentences without wrapping words, statuses, or sentences in quotation marks (\") or markdown formatting.";
 
         List<Map<String, Object>> messages = new ArrayList<>();
         messages.add(Map.of("role", "system", "content", systemPrompt));
@@ -122,7 +125,9 @@ public class SupportService {
                 // Append assistant message containing tool_calls
                 Map<String, Object> assistantMsg = new LinkedHashMap<>();
                 assistantMsg.put("role", "assistant");
-                assistantMsg.put("content", msg.path("content").isNull() ? "" : msg.path("content").asString());
+                JsonNode contentNode = msg.path("content");
+                String assistantContent = (contentNode.isMissingNode() || contentNode.isNull()) ? "" : contentNode.asString();
+                assistantMsg.put("content", assistantContent);
                 assistantMsg.put("tool_calls", objectMapper.treeToValue(toolCalls, List.class));
                 messages.add(assistantMsg);
 
@@ -149,7 +154,7 @@ public class SupportService {
                     // Model answered without issuing a tool call — fall back so we never return ungrounded text
                     return null;
                 }
-                return new ToolCallResult(content.asString(), source, new ArrayList<>(toolsInvoked));
+                return new ToolCallResult(cleanAnswer(content.asString()), source, new ArrayList<>(toolsInvoked));
             }
         }
         return null;
@@ -224,7 +229,7 @@ public class SupportService {
             sb.append(" Live rider location is currently unavailable.");
         }
         if (tracking.etaSeconds() != null) {
-            sb.append(" Estimated ETA: ").append(tracking.etaSeconds()).append(" seconds.");
+            sb.append(" Estimated ETA: ").append(formatEta(tracking.etaSeconds())).append(".");
         } else if (!order.status().isTerminal()) {
             sb.append(" ETA is currently unavailable.");
         }
@@ -242,7 +247,30 @@ public class SupportService {
         } else if (delay.reason() == DelayReason.UNKNOWN) {
             sb.append(" No delay cause is currently recorded.");
         }
-        return sb.toString();
+        return cleanAnswer(sb.toString());
+    }
+
+    private String formatEta(long etaSeconds) {
+        if (etaSeconds >= 60) {
+            long mins = etaSeconds / 60;
+            long secs = etaSeconds % 60;
+            return secs == 0 ? mins + " min (" + etaSeconds + "s)" : mins + " min " + secs + "s (" + etaSeconds + "s)";
+        }
+        return etaSeconds + " seconds";
+    }
+
+    private String cleanAnswer(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String cleaned = raw.trim()
+                .replace("\u201C", "")
+                .replace("\u201D", "")
+                .replace("\"", "")
+                .replace("`", "")
+                .replaceAll("[ ]{2,}", " ")
+                .trim();
+        return cleaned;
     }
 
     private record ToolCallResult(String answer, String source, List<String> toolsUsed) {

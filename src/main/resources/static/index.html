@@ -315,11 +315,153 @@
     .map-pin.rest { background: #f97316; }
     .map-pin.home { background: #22c55e; }
     .map-pin.rider { background: #ef4444; width: 34px; height: 34px; font-size: 18px; transition: transform 0.3s; }
+    .map-pin.rider-idle {
+      background: #1e293b; border: 2px dashed #64748b; width: 28px; height: 28px; font-size: 14px;
+      opacity: 0.85; box-shadow: 0 2px 6px rgba(0,0,0,0.45);
+    }
+    .map-pin.rider-busy {
+      background: #ef4444; border: 2px solid #fff; width: 34px; height: 34px; font-size: 17px;
+      box-shadow: 0 0 0 4px rgba(239,68,68,0.28), 0 3px 10px rgba(0,0,0,0.55);
+    }
     .order-card { cursor: pointer; }
     .order-card.selected { border-color: #38bdf8; box-shadow: 0 0 0 1px rgba(56,189,248,0.4); }
+    .track-btn, .hist-btn {
+      font-size: 10.5px; border-radius: 6px; padding: 2px 7px; cursor: pointer; font-weight: 600;
+    }
     .track-btn {
-      font-size: 10.5px; background: rgba(56,189,248,0.14); color: #7dd3fc;
-      border: 1px solid rgba(56,189,248,0.35); border-radius: 6px; padding: 2px 7px; cursor: pointer;
+      background: rgba(56,189,248,0.14); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.35);
+    }
+    .hist-btn {
+      background: rgba(168,85,247,0.14); color: #d8b4fe; border: 1px solid rgba(168,85,247,0.35);
+    }
+    .hist-btn:hover { background: rgba(168,85,247,0.25); }
+
+    /* Main section navigation tabs */
+    .section-tabs {
+      display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 6px;
+    }
+    .tab-btn {
+      background: transparent; color: var(--muted); border: 1px solid transparent;
+      border-radius: 8px; padding: 9px 14px; font-size: 13px; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 8px; transition: all 0.15s;
+    }
+    .tab-btn:hover { color: var(--text); background: var(--surface-2); }
+    .tab-btn.active {
+      background: rgba(239,68,68,0.16); color: #fff; border-color: rgba(239,68,68,0.45);
+    }
+    .tab-count {
+      font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 999px;
+      background: rgba(255,255,255,0.08); color: var(--muted); font-variant-numeric: tabular-nums;
+    }
+    .tab-btn.active .tab-count { background: rgba(239,68,68,0.35); color: #fecaca; }
+    .tab-view { display: none; }
+    .tab-view.active { display: block; }
+
+    /* AI Support Chat History */
+    .section-panel {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px;
+    }
+    .ai-mode-banner {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 14px; border-radius: 10px; margin-bottom: 14px; font-size: 12.5px;
+      border: 1px solid var(--border); background: var(--surface-2);
+    }
+    .ai-mode-banner.live { border-color: rgba(34,197,94,0.45); background: rgba(34,197,94,0.08); color: #86efac; }
+    .ai-mode-banner.fallback { border-color: rgba(245,158,11,0.45); background: rgba(245,158,11,0.08); color: #fcd34d; }
+    .chat-list { display: flex; flex-direction: column; gap: 14px; max-height: 620px; overflow-y: auto; padding-right: 4px; }
+    .chat-thread {
+      border: 1px solid var(--border); background: #0e1420; border-radius: 12px; padding: 14px;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .chat-thread-head {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 11.5px; color: var(--muted); border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 8px;
+    }
+    .bubble-row { display: flex; }
+    .bubble-row.user { justify-content: flex-end; }
+    .bubble-row.bot { justify-content: flex-start; }
+    .bubble {
+      max-width: 82%; padding: 10px 13px; border-radius: 12px; font-size: 13px; line-height: 1.48;
+    }
+    .bubble.user {
+      background: rgba(59,130,246,0.22); border: 1px solid rgba(59,130,246,0.4); color: #dbeafe;
+      border-bottom-right-radius: 4px;
+    }
+    .bubble.bot {
+      background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+      border-bottom-left-radius: 4px;
+    }
+    .chat-meta-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+    .meta-chip {
+      font-size: 10.5px; font-family: ui-monospace, monospace; padding: 2px 8px; border-radius: 999px;
+      background: rgba(148,163,184,0.12); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.2);
+    }
+    .meta-chip.eta { background: rgba(34,197,94,0.15); color: #86efac; border-color: rgba(34,197,94,0.35); }
+    .meta-chip.source-ai { background: rgba(34,197,94,0.18); color: #86efac; border-color: rgba(34,197,94,0.4); }
+    .meta-chip.source-fb { background: rgba(245,158,11,0.18); color: #fcd34d; border-color: rgba(245,158,11,0.4); }
+    .meta-chip.tool { background: rgba(59,130,246,0.14); color: #93c5fd; border-color: rgba(59,130,246,0.3); }
+
+    /* Security Checks History Table */
+    .sec-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .sec-table th {
+      text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em;
+      color: var(--muted); padding: 10px 12px; border-bottom: 1px solid var(--border);
+    }
+    .sec-table td { padding: 11px 12px; border-bottom: 1px solid rgba(255,255,255,0.05); vertical-align: top; }
+    .sec-pass { color: var(--green); font-weight: 700; font-family: ui-monospace, monospace; }
+    .sec-fail { color: var(--accent); font-weight: 700; font-family: ui-monospace, monospace; }
+
+    /* Order History Master-Detail */
+    .history-grid { display: grid; grid-template-columns: 330px 1fr; gap: 16px; min-height: 540px; }
+    @media (max-width: 900px) { .history-grid { grid-template-columns: 1fr; } }
+    .history-orders {
+      border: 1px solid var(--border); border-radius: 12px; background: #0e1420;
+      padding: 10px; max-height: 600px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
+    }
+    .hist-item {
+      padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--surface-2); cursor: pointer; transition: border-color 0.15s;
+    }
+    .hist-item:hover { border-color: #64748b; }
+    .hist-item.selected { border-color: #a855f7; background: rgba(168,85,247,0.12); }
+    .hist-item-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-weight: 700; font-size: 13px; }
+    .hist-item-sub { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+    .history-detail {
+      border: 1px solid var(--border); border-radius: 12px; background: #0e1420;
+      padding: 18px; max-height: 600px; overflow-y: auto;
+    }
+    .v-timeline { position: relative; padding-left: 26px; margin-top: 14px; display: flex; flex-direction: column; gap: 14px; }
+    .v-timeline::before {
+      content: ""; position: absolute; left: 8px; top: 8px; bottom: 8px; width: 2px; background: #263249;
+    }
+    .v-step {
+      position: relative; background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px 14px; font-size: 12.5px;
+    }
+    .v-dot {
+      position: absolute; left: -24px; top: 13px; width: 12px; height: 12px; border-radius: 50%;
+      border: 2px solid #0e1420; background: var(--blue);
+    }
+    .v-dot.PLACED { background: #94a3b8; }
+    .v-dot.PAID { background: var(--purple); }
+    .v-dot.ACCEPTED { background: var(--pink); }
+    .v-dot.READY { background: var(--amber); }
+    .v-dot.OFFERED { background: #f97316; }
+    .v-dot.ASSIGNED { background: var(--cyan); }
+    .v-dot.PICKED_UP, .v-dot.IN_TRANSIT { background: var(--blue); }
+    .v-dot.DELIVERED { background: var(--green); }
+    .v-dot.CANCELLED { background: var(--accent); }
+    .v-step-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; }
+    .v-step-actor { color: #93c5fd; font-weight: 600; font-size: 12px; }
+    .v-step-time { color: var(--muted); font-family: ui-monospace, monospace; font-size: 11px; }
+    .v-step-desc { color: #e2e8f0; }
+    .v-step-extra { color: var(--muted); font-size: 11.5px; margin-top: 4px; font-family: ui-monospace, monospace; }
+    .check-card { cursor: pointer; transition: transform 0.12s; }
+    .check-card:hover { transform: translateY(-1px); }
+    .ai-box { cursor: pointer; }
+    .legend-dot {
+      display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle;
     }
     .event-row .ev-time {
       color: #64748b; font-family: ui-monospace, monospace; font-size: 10.5px;
@@ -352,7 +494,7 @@
 
     <section class="hero">
       <div class="hero-badge">Easy Visual Walkthrough</div>
-      <h2>Watch every order travel from "Customer Placed" to "Delivered" in real time.</h2>
+      <h2>Watch every order travel from Placed to Delivered in real time.</h2>
       <p>
         This backend runs without a mobile app — clicking <strong>Run Live Demo</strong> simulates customers, payments, restaurants, and delivery partners calling the real APIs live.
         Every step on the left updates as the order moves through the 8 phases below, and the right panel logs <strong>every single event</strong> in order (scroll both panels freely even for 100 orders).
@@ -417,24 +559,24 @@
       <div id="surgeNotice" style="display:none;width:100%;margin-top:8px;font-size:12.5px;color:#fbbf24;font-weight:500;"></div>
     </section>
 
-    <!-- Security & Edge-Case Verification Cards -->
+    <!-- Security & Edge-Case Verification Cards (click to open full audit history) -->
     <section class="checks-grid">
-      <div id="ck-idempotency_retry" class="check-card">
+      <div id="ck-idempotency_retry" class="check-card" onclick="switchTab('sec')">
         <div class="ck-title"><span>Idempotency Retry</span><span class="ck-status">PENDING</span></div>
         <div class="ck-detail">Re-sends same Idempotency-Key and checks same order ID returns.</div>
       </div>
-      <div id="ck-forged_webhook" class="check-card">
+      <div id="ck-forged_webhook" class="check-card" onclick="switchTab('sec')">
         <div class="ck-title"><span>Forged Webhook</span><span class="ck-status">PENDING</span></div>
         <div class="ck-detail">Sends invalid HMAC signature and expects HTTP 401.</div>
       </div>
-      <div id="ck-replay_webhook" class="check-card">
+      <div id="ck-replay_webhook" class="check-card" onclick="switchTab('sec')">
         <div class="ck-title"><span>Replayed Webhook</span><span class="ck-status">PENDING</span></div>
         <div class="ck-detail">Re-sends already-processed event ID and expects HTTP 409.</div>
       </div>
     </section>
 
-    <!-- Live AI Support Card -->
-    <section id="aiBox" class="ai-box" style="display:none">
+    <!-- Live AI Support Latest Preview (click to open full chat history) -->
+    <section id="aiBox" class="ai-box" style="display:none" onclick="switchTab('ai')" title="Click to open full AI Support chat history">
       <div class="ai-box-head">
         <span id="aiHead">AI Support (POST /api/support/ask)</span>
         <span id="aiMeta" style="font-family:ui-monospace,monospace"></span>
@@ -454,14 +596,36 @@
       <div class="kpi"><div class="label">Errors</div><div id="kpiErr" class="val">0</div></div>
     </section>
 
+    <!-- Section Navigation Tabs -->
+    <nav class="section-tabs" aria-label="Dashboard sections">
+      <button id="tabBtn-overview" class="tab-btn active" onclick="switchTab('overview')">
+        <span>🗺 Live Overview</span>
+      </button>
+      <button id="tabBtn-ai" class="tab-btn" onclick="switchTab('ai')">
+        <span>🤖 AI Support Chat</span>
+        <span id="tabCount-ai" class="tab-count">0</span>
+      </button>
+      <button id="tabBtn-sec" class="tab-btn" onclick="switchTab('sec')">
+        <span>🛡 Security Checks</span>
+        <span id="tabCount-sec" class="tab-count">0</span>
+      </button>
+      <button id="tabBtn-history" class="tab-btn" onclick="switchTab('history')">
+        <span>📜 Order History</span>
+        <span id="tabCount-history" class="tab-count">0</span>
+      </button>
+    </nav>
+
+    <!-- TAB 1: OVERVIEW -->
+    <div id="tab-overview" class="tab-view active">
     <!-- Live Swiggy/Zomato-style Tracking Map -->
     <section class="map-card">
       <div class="map-header">
-        <h3>Live Tracking Map <span id="mapFocusChip" class="count-chip">All Active Riders</span></h3>
+        <h3>Live Tracking Map <span id="mapFocusChip" class="count-chip">All Riders</span> <span id="mapFleetChip" class="count-chip">0 Active · 0 Idle</span></h3>
         <div class="toolbar">
           <div class="map-legend">
             <span>🍔 Restaurant</span>
-            <span>🛵 Delivery Partner</span>
+            <span><span class="legend-dot" style="background:#ef4444"></span>Delivering Rider</span>
+            <span><span class="legend-dot" style="background:#64748b;border:1px dashed #cbd5e1"></span>Idle Rider</span>
             <span>🏠 Customer</span>
           </div>
           <button class="pill-btn active" id="btnAllMap" onclick="focusOrderOnMap(null)">Show All</button>
@@ -471,7 +635,7 @@
         <div id="liveMap"></div>
         <div id="mapOverlay" class="map-overlay">
           <div class="mo-title"><span>Waiting for live demo...</span></div>
-          <div class="mo-sub">Click any order card below to track its rider live on the map with ETA.</div>
+          <div class="mo-sub">All idle and active riders appear live. Click any order card below to focus on its route and ETA.</div>
         </div>
       </div>
     </section>
@@ -510,6 +674,69 @@
         </div>
       </div>
     </section>
+    </div>
+
+    <!-- TAB 2: AI SUPPORT CHAT HISTORY -->
+    <div id="tab-ai" class="tab-view">
+      <section class="section-panel">
+        <div class="panel-header">
+          <h3>AI Support Chat History <span id="aiCountChip" class="count-chip">0</span></h3>
+          <span style="font-size:12px;color:var(--muted)">Grounded read-only tool calls: getOrderStatus · getTrackingSnapshot · getDelayReason</span>
+        </div>
+        <div id="aiModeBanner" class="ai-mode-banner">
+          <span>Run a live demo with <strong>Ask AI Support live</strong> checked to inspect every customer question, live ETA, delay reason, and whether Gemini or the deterministic fallback responded.</span>
+        </div>
+        <div id="aiChatList" class="chat-list scroll-area">
+          <div class="empty-state">No AI support conversations recorded in this demo yet.</div>
+        </div>
+      </section>
+    </div>
+
+    <!-- TAB 3: SECURITY & RELIABILITY CHECKS HISTORY -->
+    <div id="tab-sec" class="tab-view">
+      <section class="section-panel">
+        <div class="panel-header">
+          <h3>Security & Reliability Checks History <span id="secCountChip" class="count-chip">0</span></h3>
+          <span style="font-size:12px;color:var(--muted)">Live audit log of Idempotency Retry, Forged Webhook (401), and Replayed Webhook (409)</span>
+        </div>
+        <div style="overflow-x:auto">
+          <table class="sec-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Check</th>
+                <th>Order</th>
+                <th>HTTP</th>
+                <th>Expected</th>
+                <th>Result</th>
+                <th>Details</th>
+              </tr>
+            </thead>
+            <tbody id="secHistoryBody">
+              <tr><td colspan="7" class="empty-state">No security checks recorded yet. Run a live demo with security checks enabled.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- TAB 4: PER-ORDER COMPLETE HISTORY INSPECTOR -->
+    <div id="tab-history" class="tab-view">
+      <section class="section-panel">
+        <div class="panel-header">
+          <h3>Per-Order Lifecycle History <span id="histOrdersChip" class="count-chip">0</span></h3>
+          <input id="histSearch" class="search-box" style="width:200px" type="text" placeholder="Filter Order #, Rest #, Rider #..." oninput="renderHistoryOrderList()" />
+        </div>
+        <div class="history-grid">
+          <div id="historyOrderList" class="history-orders scroll-area">
+            <div class="empty-state">Orders will appear here as the demo runs.</div>
+          </div>
+          <div id="historyDetail" class="history-detail scroll-area">
+            <div class="empty-state">Select any order on the left to inspect when it was placed, paid, accepted, prepared, ready, offered, picked up, who handled it, and delivered.</div>
+          </div>
+        </div>
+      </section>
+    </div>
   </div>
 
   <script>
@@ -547,9 +774,63 @@
     const MAX_LOG_ROWS = 4000;
     let eventSource = null;
     const orderState = new Map();
+    const orderHistory = new Map(); // orderId -> [{ stage, status, actor_label, rider_id, lat, lng, eta_seconds, detail, timestamp }]
+    const aiChatHistory = [];
+    const securityHistory = [];
+    let selectedHistoryOrderId = null;
+    let activeTab = 'overview';
     let orderFilter = 'ALL';
     let logFilter = 'ALL';
     let eventCount = 0;
+
+    function switchTab(name) {
+      activeTab = name;
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.tab-view').forEach(v => v.classList.remove('active'));
+      const btn = document.getElementById('tabBtn-' + name);
+      const view = document.getElementById('tab-' + name);
+      if (btn) btn.classList.add('active');
+      if (view) view.classList.add('active');
+      if (name === 'overview' && mapAvailable && map) {
+        setTimeout(() => map.invalidateSize(), 60);
+      }
+      if (name === 'history') {
+        renderHistoryOrderList();
+        if (selectedHistoryOrderId != null) renderHistoryDetail(selectedHistoryOrderId);
+      }
+    }
+
+    function openOrderHistory(orderId) {
+      selectedHistoryOrderId = orderId;
+      switchTab('history');
+      renderHistoryOrderList();
+      renderHistoryDetail(orderId);
+    }
+
+    function cleanAiText(s) {
+      return String(s || '')
+        .replace(/[\u201C\u201D"`]/g, '')
+        .replace(/[ ]{2,}/g, ' ')
+        .trim();
+    }
+
+    function formatTime(iso) {
+      if (!iso) return new Date().toLocaleTimeString();
+      const d = new Date(iso);
+      return isNaN(d.getTime()) ? String(iso) : d.toLocaleTimeString();
+    }
+
+    function formatEtaLabel(sec) {
+      if (sec == null) return null;
+      const n = Number(sec);
+      if (isNaN(n)) return null;
+      if (n >= 60) {
+        const m = Math.floor(n / 60);
+        const s = n % 60;
+        return s === 0 ? `${m}m` : `${m}m ${s}s`;
+      }
+      return `${n}s`;
+    }
 
     async function checkStatus() {
       const note = document.getElementById('statusNote');
@@ -667,8 +948,40 @@
       const list = document.getElementById('ordersList');
       if (orderState.size === 0) list.innerHTML = '';
       const prev = orderState.get(evt.order_id) || {};
+      const incomingHist = Array.isArray(evt.history) ? evt.history : null;
       const merged = { ...prev, ...evt };
+      delete merged.history;
       orderState.set(evt.order_id, merged);
+
+      // Build per-order lifecycle history
+      if (incomingHist && incomingHist.length > 0) {
+        orderHistory.set(evt.order_id, incomingHist.slice());
+      } else {
+        let hist = orderHistory.get(evt.order_id);
+        if (!hist) {
+          hist = [];
+          orderHistory.set(evt.order_id, hist);
+        }
+        const last = hist.length > 0 ? hist[hist.length - 1] : null;
+        const step = {
+          stage: evt.stage,
+          status: evt.status,
+          actor_label: evt.actor_label || (evt.rider_id ? `Rider #${evt.rider_id}` : null),
+          rider_id: evt.rider_id,
+          lat: evt.lat,
+          lng: evt.lng,
+          eta_seconds: evt.eta_seconds,
+          detail: evt.detail,
+          timestamp: evt.timestamp || new Date().toISOString()
+        };
+        if (last && evt.stage === 'IN_TRANSIT' && last.stage === 'IN_TRANSIT') {
+          hist[hist.length - 1] = step;
+        } else {
+          hist.push(step);
+        }
+      }
+      document.getElementById('tabCount-history').textContent = orderState.size;
+      document.getElementById('histOrdersChip').textContent = orderState.size;
 
       let card = document.getElementById('order-card-' + evt.order_id);
       if (!card) {
@@ -699,7 +1012,7 @@
       const locText = (merged.lat != null && merged.lng != null)
         ? `${Number(merged.lat).toFixed(4)}, ${Number(merged.lng).toFixed(4)}`
         : '—';
-      const etaText = merged.eta_seconds != null ? `${merged.eta_seconds}s` : '—';
+      const etaText = merged.eta_seconds != null ? formatEtaLabel(merged.eta_seconds) : '—';
       const humanText = STAGE_FRIENDLY[merged.stage] || merged.detail || '';
       const badgeLabel = STAGE_BADGE[merged.stage] || merged.stage;
 
@@ -707,6 +1020,7 @@
         <div class="order-top">
           <div class="order-id">Order #${merged.order_id}</div>
           <div style="display:flex;align-items:center;gap:6px">
+            <button class="hist-btn" onclick="event.stopPropagation(); openOrderHistory(${merged.order_id})">📜 History</button>
             <button class="track-btn" onclick="event.stopPropagation(); focusOrderOnMap(${merged.order_id})">📍 Track</button>
             <span class="stage-pill stage-${merged.stage}">${badgeLabel}</span>
           </div>
@@ -724,6 +1038,90 @@
       document.getElementById('ordersCountChip').textContent = orderState.size;
       updateMapForOrder(merged);
       applyOrderFilters();
+      if (activeTab === 'history') {
+        renderHistoryOrderList();
+        if (selectedHistoryOrderId === evt.order_id) {
+          renderHistoryDetail(evt.order_id);
+        }
+      }
+    }
+
+    function renderHistoryOrderList() {
+      const box = document.getElementById('historyOrderList');
+      if (!box) return;
+      const q = (document.getElementById('histSearch').value || '').trim().toLowerCase();
+      const entries = Array.from(orderState.values()).filter(o => {
+        if (!q) return true;
+        return String(o.order_id).includes(q)
+          || (o.restaurant_id && String(o.restaurant_id).includes(q))
+          || (o.rider_id && String(o.rider_id).includes(q))
+          || (o.stage && o.stage.toLowerCase().includes(q));
+      });
+      if (entries.length === 0) {
+        box.innerHTML = '<div class="empty-state">No matching orders found.</div>';
+        return;
+      }
+      if (selectedHistoryOrderId == null) {
+        selectedHistoryOrderId = entries[0].order_id;
+      }
+      box.innerHTML = entries.map(o => {
+        const sel = o.order_id === selectedHistoryOrderId ? 'selected' : '';
+        const steps = (orderHistory.get(o.order_id) || []).length;
+        const rider = o.rider_id ? `Rider #${o.rider_id}` : 'No rider yet';
+        const rest = o.restaurant_id ? `Rest #${o.restaurant_id}` : 'Restaurant';
+        const badge = STAGE_BADGE[o.stage] || o.stage;
+        return `
+          <div class="hist-item ${sel}" onclick="selectedHistoryOrderId=${o.order_id}; renderHistoryOrderList(); renderHistoryDetail(${o.order_id});">
+            <div class="hist-item-top">
+              <span>Order #${o.order_id}</span>
+              <span class="stage-pill stage-${o.stage}">${escapeHtml(badge)}</span>
+            </div>
+            <div class="hist-item-sub">${rest} · ${rider} · ${steps} events</div>
+          </div>`;
+      }).join('');
+    }
+
+    function renderHistoryDetail(orderId) {
+      const box = document.getElementById('historyDetail');
+      if (!box) return;
+      const o = orderState.get(orderId);
+      const hist = orderHistory.get(orderId) || [];
+      if (!o) {
+        box.innerHTML = '<div class="empty-state">Select an order on the left to view its lifecycle timeline.</div>';
+        return;
+      }
+      const restTxt = o.restaurant_id ? `Restaurant #${o.restaurant_id}` : '—';
+      const custTxt = o.customer_id ? `Customer #${o.customer_id}` : '—';
+      const riderTxt = o.rider_id ? `Rider #${o.rider_id}` : 'Not assigned yet';
+      const rows = hist.map(step => {
+        const badge = STAGE_BADGE[step.stage] || step.stage;
+        const actor = step.actor_label || (step.rider_id ? `Rider #${step.rider_id}` : 'System');
+        const extras = [];
+        if (step.lat != null && step.lng != null) extras.push(`GPS: ${Number(step.lat).toFixed(4)}, ${Number(step.lng).toFixed(4)}`);
+        if (step.eta_seconds != null) extras.push(`ETA: ${formatEtaLabel(step.eta_seconds)}`);
+        return `
+          <div class="v-step">
+            <span class="v-dot ${escapeHtml(step.stage)}"></span>
+            <div class="v-step-head">
+              <div style="display:flex;align-items:center;gap:8px">
+                <span class="stage-pill stage-${escapeHtml(step.stage)}">${escapeHtml(badge)}</span>
+                <span class="v-step-actor">${escapeHtml(actor)}</span>
+              </div>
+              <span class="v-step-time">${escapeHtml(formatTime(step.timestamp))}</span>
+            </div>
+            <div class="v-step-desc">${escapeHtml(step.detail || STAGE_FRIENDLY[step.stage] || '')}</div>
+            ${extras.length ? `<div class="v-step-extra">${escapeHtml(extras.join(' · '))}</div>` : ''}
+          </div>`;
+      }).join('');
+      box.innerHTML = `
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;border-bottom:1px solid var(--border);padding-bottom:10px;">
+          <div>
+            <h4 style="font-size:16px">Order #${o.order_id} — Full History</h4>
+            <div style="font-size:12px;color:var(--muted);margin-top:2px">Customer: <strong style="color:var(--text)">${custTxt}</strong> · Restaurant: <strong style="color:var(--text)">${restTxt}</strong> · Rider: <strong style="color:var(--text)">${riderTxt}</strong></div>
+          </div>
+          <span class="stage-pill stage-${o.stage}">${escapeHtml(STAGE_BADGE[o.stage] || o.stage)}</span>
+        </div>
+        <div class="v-timeline">${rows || '<div class="empty-state">No events recorded yet.</div>'}</div>`;
     }
 
     function updateLiveCounts() {
@@ -765,12 +1163,83 @@
 
     function updateCheckCard(c) {
       const card = document.getElementById('ck-' + c.name);
-      if (!card) return;
-      card.className = 'check-card ' + (c.passed ? 'pass' : 'fail');
-      const st = card.querySelector('.ck-status');
-      st.textContent = c.passed ? 'PASS' : 'FAIL';
-      st.className = 'ck-status ' + (c.passed ? 'pass' : 'fail');
-      card.querySelector('.ck-detail').textContent = c.detail;
+      if (card) {
+        card.className = 'check-card ' + (c.passed ? 'pass' : 'fail');
+        const st = card.querySelector('.ck-status');
+        st.textContent = c.passed ? 'PASS' : 'FAIL';
+        st.className = 'ck-status ' + (c.passed ? 'pass' : 'fail');
+        card.querySelector('.ck-detail').textContent = c.detail;
+      }
+      securityHistory.unshift(c);
+      renderSecurityHistory();
+    }
+
+    function renderSecurityHistory() {
+      const body = document.getElementById('secHistoryBody');
+      document.getElementById('tabCount-sec').textContent = securityHistory.length;
+      document.getElementById('secCountChip').textContent = securityHistory.length;
+      if (securityHistory.length === 0) {
+        body.innerHTML = '<tr><td colspan="7" class="empty-state">No security checks recorded yet. Run a live demo with security checks enabled.</td></tr>';
+        return;
+      }
+      body.innerHTML = securityHistory.map(c => `
+        <tr>
+          <td style="font-family:ui-monospace,monospace;white-space:nowrap;color:var(--muted)">${escapeHtml(formatTime(c.timestamp))}</td>
+          <td style="font-weight:600;color:var(--text)">${escapeHtml(c.label || c.name)}</td>
+          <td style="font-family:ui-monospace,monospace">${c.order_id != null ? '#' + escapeHtml(c.order_id) : '—'}</td>
+          <td style="font-family:ui-monospace,monospace">${c.http_status != null ? 'HTTP ' + escapeHtml(c.http_status) : '—'}</td>
+          <td style="color:var(--muted)">${escapeHtml(c.expected || '—')}</td>
+          <td><span class="${c.passed ? 'sec-pass' : 'sec-fail'}">${c.passed ? 'PASS' : 'FAIL'}</span></td>
+          <td style="color:#cbd5e1">${escapeHtml(c.detail || '')}</td>
+        </tr>`).join('');
+    }
+
+    function addAiChatEntry(d) {
+      const cleanAnswer = cleanAiText(d.answer);
+      const entry = { ...d, answer: cleanAnswer };
+      aiChatHistory.push(entry);
+
+      // Update latest preview banner on Overview
+      document.getElementById('aiBox').style.display = 'block';
+      document.getElementById('aiHead').textContent = `AI Support · Order #${entry.order_id} · ${entry.stage || 'LIVE'} · Delay: ${entry.delay_reason}`;
+      const etaTag = entry.eta_seconds != null ? ` | ETA=${formatEtaLabel(entry.eta_seconds)}` : '';
+      document.getElementById('aiMeta').textContent = `source=${entry.source}${etaTag} | tools=[${(entry.tools_used || []).join(', ')}] · View all (${aiChatHistory.length}) →`;
+      document.getElementById('aiAnswer').textContent = cleanAnswer;
+
+      // Update AI tab counts & mode banner
+      document.getElementById('tabCount-ai').textContent = aiChatHistory.length;
+      document.getElementById('aiCountChip').textContent = aiChatHistory.length;
+      const isLiveAi = entry.source === 'AI_TOOL_CALL' || entry.source === 'AI_MODEL';
+      const banner = document.getElementById('aiModeBanner');
+      banner.className = 'ai-mode-banner ' + (isLiveAi ? 'live' : 'fallback');
+      banner.innerHTML = isLiveAi
+        ? `<span><strong>✅ Live AI Tool Calling Active</strong> (${escapeHtml(entry.source)}) — answers generated by the configured LLM strictly from live DB/Redis tool outputs.</span>`
+        : `<span><strong>ℹ️ Deterministic Grounded Fallback Active</strong> (${escapeHtml(entry.source)}) — <code>AI_ENABLED=false</code> or LLM unavailable on this server. Answers are still 100% grounded from the exact same read-only tools (zero hallucinated status).</span>`;
+
+      const list = document.getElementById('aiChatList');
+      list.innerHTML = aiChatHistory.map(m => {
+        const live = m.source === 'AI_TOOL_CALL' || m.source === 'AI_MODEL';
+        const eta = m.eta_seconds != null ? `<span class="meta-chip eta">ETA: ${escapeHtml(formatEtaLabel(m.eta_seconds))}</span>` : '';
+        const tools = (m.tools_used || []).map(t => `<span class="meta-chip tool">${escapeHtml(t)}</span>`).join('');
+        return `
+          <div class="chat-thread">
+            <div class="chat-thread-head">
+              <span><strong style="color:var(--text)">Order #${escapeHtml(m.order_id)}</strong> · Stage: <span class="stage-pill stage-${escapeHtml(m.stage || 'INFO')}">${escapeHtml(m.stage || 'CHECK')}</span> · Delay: <strong style="color:#fcd34d">${escapeHtml(m.delay_reason || 'UNKNOWN')}</strong></span>
+              <span style="font-family:ui-monospace,monospace">${escapeHtml(formatTime(m.timestamp))}</span>
+            </div>
+            <div class="bubble-row user">
+              <div class="bubble user"><strong>Customer:</strong> ${escapeHtml(m.question || 'Where is my order?')}</div>
+            </div>
+            <div class="bubble-row bot">
+              <div class="bubble bot">${escapeHtml(m.answer)}</div>
+            </div>
+            <div class="chat-meta-chips">
+              <span class="meta-chip ${live ? 'source-ai' : 'source-fb'}">${live ? 'LIVE LLM' : 'FALLBACK'}: ${escapeHtml(m.source)}</span>
+              ${eta}
+              ${tools}
+            </div>
+          </div>`;
+      }).join('');
     }
 
     function resetCheckCards() {
@@ -782,11 +1251,22 @@
         st.textContent = 'PENDING';
         st.className = 'ck-status';
       });
+      securityHistory.length = 0;
+      aiChatHistory.length = 0;
+      renderSecurityHistory();
       document.getElementById('aiBox').style.display = 'none';
+      document.getElementById('tabCount-ai').textContent = '0';
+      document.getElementById('aiCountChip').textContent = '0';
+      document.getElementById('aiChatList').innerHTML = '<div class="empty-state">No AI support conversations recorded in this demo yet.</div>';
+      const banner = document.getElementById('aiModeBanner');
+      banner.className = 'ai-mode-banner';
+      banner.innerHTML = '<span>Run a live demo with <strong>Ask AI Support live</strong> checked to inspect every customer question, live ETA, delay reason, and whether Gemini or the deterministic fallback responded.</span>';
     }
 
     function resetDemoUi() {
       orderState.clear();
+      orderHistory.clear();
+      selectedHistoryOrderId = null;
       eventCount = 0;
       resetCheckCards();
       resetMap();
@@ -794,6 +1274,10 @@
       document.getElementById('logBox').innerHTML = '';
       document.getElementById('ordersCountChip').textContent = '0';
       document.getElementById('eventsCountChip').textContent = '0';
+      document.getElementById('tabCount-history').textContent = '0';
+      document.getElementById('histOrdersChip').textContent = '0';
+      document.getElementById('historyOrderList').innerHTML = '<div class="empty-state">Orders will appear here as the demo runs.</div>';
+      document.getElementById('historyDetail').innerHTML = '<div class="empty-state">Select any order on the left to inspect its full lifecycle timeline.</div>';
       document.getElementById('kpiLatency').textContent = '—';
       document.getElementById('kpiDup').textContent = '0';
       document.getElementById('kpiCap').textContent = '0';
@@ -820,14 +1304,9 @@
       eventSource = new EventSource(url);
 
       eventSource.addEventListener('surge_update', e => updateSurge(JSON.parse(e.data)));
+      eventSource.addEventListener('rider_locations', e => updateFleetMarkers(JSON.parse(e.data)));
       eventSource.addEventListener('check_result', e => updateCheckCard(JSON.parse(e.data)));
-      eventSource.addEventListener('ai_support_result', e => {
-        const d = JSON.parse(e.data);
-        document.getElementById('aiBox').style.display = 'block';
-        document.getElementById('aiHead').textContent = `AI Support · Order #${d.order_id} · Delay: ${d.delay_reason}`;
-        document.getElementById('aiMeta').textContent = `source=${d.source} | tools=[${(d.tools_used || []).join(', ')}]`;
-        document.getElementById('aiAnswer').textContent = d.answer;
-      });
+      eventSource.addEventListener('ai_support_result', e => addAiChatEntry(JSON.parse(e.data)));
 
       eventSource.addEventListener('log', e => {
         const d = JSON.parse(e.data);
@@ -895,15 +1374,54 @@
     let map = null;
     let mapAvailable = false;
     let focusedOrderId = null;
-    const orderMarkers = new Map(); // orderId -> { rest, home, rider, route, riderTrail }
+    const orderMarkers = new Map(); // orderId -> { rest, home, rider, route, trail }
+    const fleetMarkers = new Map(); // riderId -> L.marker (shows ALL riders including IDLE)
 
     function makeIcon(emoji, cls) {
+      const sz = cls === 'rider-idle' ? 28 : (cls === 'rider' || cls === 'rider-busy' ? 34 : 30);
       return L.divIcon({
         html: `<div class="map-pin ${cls}">${emoji}</div>`,
         className: '',
-        iconSize: cls === 'rider' ? [34, 34] : [30, 30],
-        iconAnchor: cls === 'rider' ? [17, 17] : [15, 15]
+        iconSize: [sz, sz],
+        iconAnchor: [sz / 2, sz / 2]
       });
+    }
+
+    function updateFleetMarkers(payload) {
+      if (!mapAvailable || !payload || !Array.isArray(payload.riders)) return;
+      let activeCount = 0;
+      let idleCount = 0;
+      for (const r of payload.riders) {
+        const isIdle = !!r.idle;
+        if (isIdle) idleCount++; else activeCount++;
+        const pt = [r.lat, r.lng];
+        const cls = isIdle ? 'rider-idle' : 'rider-busy';
+        const tip = isIdle
+          ? `Rider #${r.rider_id} · IDLE (0/${r.capacity})`
+          : `Rider #${r.rider_id} · DELIVERING (${r.active}/${r.capacity})${r.order_id ? ' · Order #' + r.order_id : ''}`;
+        let marker = fleetMarkers.get(r.rider_id);
+        if (!marker) {
+          marker = L.marker(pt, { icon: makeIcon('🛵', cls), zIndexOffset: isIdle ? 250 : 950 }).bindTooltip(tip);
+          marker._lastCls = cls;
+          fleetMarkers.set(r.rider_id, marker);
+          if (focusedOrderId == null) marker.addTo(map);
+        } else {
+          marker.setLatLng(pt);
+          marker.setTooltipContent(tip);
+          if (marker._lastCls !== cls) {
+            marker.setIcon(makeIcon('🛵', cls));
+            marker.setZIndexOffset(isIdle ? 250 : 950);
+            marker._lastCls = cls;
+          }
+        }
+        // In focused single-order mode, hide unrelated fleet pins
+        if (focusedOrderId != null) {
+          if (map.hasLayer(marker)) map.removeLayer(marker);
+        } else if (!map.hasLayer(marker)) {
+          marker.addTo(map);
+        }
+      }
+      document.getElementById('mapFleetChip').textContent = `${activeCount} Active · ${idleCount} Idle`;
     }
 
     function initMap() {
@@ -922,7 +1440,8 @@
 
     function resetMap() {
       focusedOrderId = null;
-      document.getElementById('mapFocusChip').textContent = 'All Active Riders';
+      document.getElementById('mapFocusChip').textContent = 'All Riders';
+      document.getElementById('mapFleetChip').textContent = '0 Active · 0 Idle';
       document.getElementById('btnAllMap').classList.add('active');
       if (!mapAvailable) return;
       for (const m of orderMarkers.values()) {
@@ -933,10 +1452,14 @@
         if (m.trail) map.removeLayer(m.trail);
       }
       orderMarkers.clear();
+      for (const fm of fleetMarkers.values()) {
+        map.removeLayer(fm);
+      }
+      fleetMarkers.clear();
       map.setView([30.7046, 76.7179], 13);
       document.getElementById('mapOverlay').innerHTML = `
         <div class="mo-title"><span>Live tracking started</span></div>
-        <div class="mo-sub">Click any order card (or 📍 Track) to zoom in on its rider and route.</div>`;
+        <div class="mo-sub">Idle riders appear muted; delivering riders glow red. Click any order card to zoom in on its route and ETA.</div>`;
     }
 
     function focusOrderOnMap(orderId) {
@@ -946,14 +1469,24 @@
         const card = document.getElementById('order-card-' + orderId);
         if (card) card.classList.add('selected');
       }
-      document.getElementById('mapFocusChip').textContent = orderId != null ? `Tracking Order #${orderId}` : 'All Active Riders';
+      document.getElementById('mapFocusChip').textContent = orderId != null ? `Tracking Order #${orderId}` : 'All Riders';
       document.getElementById('btnAllMap').classList.toggle('active', orderId == null);
 
       if (!mapAvailable) return;
+      // Show fleet (including idle riders) in All Riders view, hide unrelated riders when zoomed to one order
+      for (const fm of fleetMarkers.values()) {
+        if (orderId == null && !map.hasLayer(fm)) fm.addTo(map);
+        if (orderId != null && map.hasLayer(fm)) map.removeLayer(fm);
+      }
       for (const [oid, m] of orderMarkers.entries()) {
         const show = (orderId == null || oid === orderId);
         [m.rest, m.home, m.rider, m.route, m.trail].forEach(layer => {
           if (!layer) return;
+          // In All Riders mode, let fleetMarkers draw active+idle riders so we don't duplicate bike pins
+          if (orderId == null && layer === m.rider && fleetMarkers.size > 0) {
+            if (map.hasLayer(layer)) map.removeLayer(layer);
+            return;
+          }
           if (show && !map.hasLayer(layer)) layer.addTo(map);
           if (!show && map.hasLayer(layer)) map.removeLayer(layer);
         });
@@ -972,7 +1505,7 @@
       } else {
         document.getElementById('mapOverlay').innerHTML = `
           <div class="mo-title"><span>All Active Orders (${orderState.size})</span></div>
-          <div class="mo-sub">Click any order card below to focus on a single delivery partner & ETA.</div>`;
+          <div class="mo-sub">Idle and active riders are shown live. Click any order card below to focus on a single delivery partner & ETA.</div>`;
       }
     }
 
@@ -1003,15 +1536,18 @@
       }
       if (o.lat != null && o.lng != null) {
         const pt = [o.lat, o.lng];
+        const showPerOrderRider = (focusedOrderId === o.order_id) || (focusedOrderId == null && fleetMarkers.size === 0);
         if (!m.rider) {
           m.rider = L.marker(pt, { icon: makeIcon('🛵', 'rider'), zIndexOffset: 1000 })
             .bindTooltip(`Rider #${o.rider_id || '?'} (Order #${o.order_id})`);
-          if (visible) m.rider.addTo(map);
+          if (showPerOrderRider) m.rider.addTo(map);
           m.trail = L.polyline([pt], { color: '#ef4444', weight: 3, opacity: 0.85 });
           if (visible) m.trail.addTo(map);
         } else {
           m.rider.setLatLng(pt);
           m.trail.addLatLng(pt);
+          if (showPerOrderRider && !map.hasLayer(m.rider)) m.rider.addTo(map);
+          if (!showPerOrderRider && map.hasLayer(m.rider)) map.removeLayer(m.rider);
         }
         // Highlight completed orders and bring the customer home pin on top of the rider pin
         if (o.stage === 'DELIVERED') {
@@ -1032,7 +1568,7 @@
 
     function refreshOverlay(o) {
       const badge = STAGE_BADGE[o.stage] || o.stage;
-      const eta = o.eta_seconds != null ? `${o.eta_seconds}s` : '—';
+      const eta = o.eta_seconds != null ? formatEtaLabel(o.eta_seconds) : '—';
       const rider = o.rider_id ? `Rider #${o.rider_id}` : 'Finding rider...';
       document.getElementById('mapOverlay').innerHTML = `
         <div class="mo-title">

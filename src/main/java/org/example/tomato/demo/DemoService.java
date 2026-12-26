@@ -57,9 +57,12 @@ public class DemoService {
 
     private static final double BASE_LAT = 30.7046;
     private static final double BASE_LNG = 76.7179;
-    // Strict memory caps keep replay buffer < ~1 MB on Render's 512 MB tier
+    // Strict memory caps keep replay buffer compact even under large runs
     private static final int MAX_BUFFERED_LOGS = 500;
     private static final int MAX_BUFFERED_ORDERS = 500;
+    private static final int MAX_BUFFERED_AI_HISTORY = 50;
+    private static final int MAX_BUFFERED_CHECK_HISTORY = 50;
+    private static final int MAX_HISTORY_PER_ORDER = 20;
 
     private final TomatoProperties properties;
     private final ObjectMapper objectMapper;
@@ -225,9 +228,14 @@ public class DemoService {
         ConcurrentHashMap<Long, Set<Long>> orderAssignedRiders = new ConcurrentHashMap<>();
         Set<Long> thisRunOrders = ConcurrentHashMap.newKeySet();
         Set<Long> deliveredThisRun = ConcurrentHashMap.newKeySet();
+        AtomicBoolean cancelledAiAsked = new AtomicBoolean(false);
         ConcurrentHashMap<Long, AtomicInteger> riderActiveCount = new ConcurrentHashMap<>();
-        for (Actor r : riders) {
+        ConcurrentHashMap<Long, RiderLiveState> riderLiveStates = new ConcurrentHashMap<>();
+        for (int ri = 0; ri < riders.size(); ri++) {
+            Actor r = riders.get(ri);
             riderActiveCount.put(r.id(), new AtomicInteger(0));
+            double[] startPos = initialRiderCoords(ri);
+            riderLiveStates.put(r.id(), new RiderLiveState(r.id(), startPos[0], startPos[1], capacity));
         }
 
         // Start background Surge monitor streaming real demand/supply every 1s
@@ -245,6 +253,21 @@ public class DemoService {
             }
         });
 
+        // Broadcast all riders (idle + busy) in one compact batch every 1.2s so idle riders stay visible on the map
+        executor.submit(() -> {
+            while (!stopRiders.get()) {
+                try {
+                    publishRiderLocations(session, riderLiveStates);
+                    Thread.sleep(1200);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return;
+                } catch (Exception ignored) {
+                }
+            }
+        });
+        publishRiderLocations(session, riderLiveStates);
+
         // Start rider workers in PARALLEL with staggered polling so big fleets don't spike 200 req/s at t=0
         long pollSleepMs = Math.max(500L, Math.min(4000L, riders.size() * 40L));
         CountDownLatch ridersDone = new CountDownLatch(riders.size());
@@ -256,7 +279,8 @@ public class DemoService {
                     runRiderWorker(session, baseUrl, rider, riderIndex, capacity, pollSleepMs,
                             stopRiders, accepted, delivered, errors, capacityViolations,
                             offerLatenciesMs, readyTimeMs, orderPickupTarget, orderDeliveryTarget,
-                            orderAssignedRiders, riderActiveCount, thisRunOrders, deliveredThisRun);
+                            orderAssignedRiders, riderActiveCount, riderLiveStates,
+                            thisRunOrders, deliveredThisRun);
                 } finally {
                     ridersDone.countDown();
                 }
@@ -316,18 +340,21 @@ public class DemoService {
                     double pickLng = orderJson.get("pickup_location").get("lng").asDouble();
                     Map<String, Object> placedEvt = new LinkedHashMap<>();
                     placedEvt.put("order_id", orderId);
+                    placedEvt.put("restaurant_id", rest.id());
+                    placedEvt.put("customer_id", cust.id());
                     placedEvt.put("stage", "PLACED");
                     placedEvt.put("status", "PLACED");
                     placedEvt.put("dispatch_state", "NOT_READY");
+                    placedEvt.put("actor_label", "Customer #" + cust.id());
                     placedEvt.put("pickup_lat", pickLat);
                     placedEvt.put("pickup_lng", pickLng);
                     placedEvt.put("drop_lat", delLat);
                     placedEvt.put("drop_lng", delLng);
-                    placedEvt.put("detail", "Total ₹" + (int) total);
+                    placedEvt.put("detail", "Total ₹" + (int) total + " at Restaurant #" + rest.id());
                     placedEvt.put("timestamp", Instant.now().toString());
                     publishEvent(session, "order_update", placedEvt);
                     publishEvent(session, "log", taggedLog("PLACED", orderId,
-                            "Order #" + orderId + " placed (₹" + (int) total + ") — waiting for payment"));
+                            "Order #" + orderId + " placed (₹" + (int) total + ") by Customer #" + cust.id() + " at Restaurant #" + rest.id() + " — waiting for payment"));
 
                     // Edge-case check #1: Idempotency retry with identical Idempotency-Key returns same order ID
                     if (simulateSecurityChecks && idx == 0) {
@@ -338,12 +365,16 @@ public class DemoService {
                         long dupOrderId = (dupResp.statusCode() >= 200 && dupResp.statusCode() < 300)
                                 ? objectMapper.readTree(dupResp.body()).get("id").asLong() : -1L;
                         boolean pass = dupOrderId == orderId;
-                        publishEvent(session, "check_result", Map.of(
-                                "name", "idempotency_retry",
-                                "label", "Duplicate Order Retry (Idempotency-Key)",
-                                "passed", pass,
-                                "detail", pass ? "Same Order #" + orderId + " returned (0 duplicates)" : "Unexpected ID: " + dupOrderId
-                        ));
+                        Map<String, Object> ck = new LinkedHashMap<>();
+                        ck.put("name", "idempotency_retry");
+                        ck.put("label", "Duplicate Order Retry (Idempotency-Key)");
+                        ck.put("order_id", orderId);
+                        ck.put("http_status", dupResp.statusCode());
+                        ck.put("expected", "Same Order #" + orderId);
+                        ck.put("passed", pass);
+                        ck.put("detail", pass ? "Same Order #" + orderId + " returned (0 duplicates)" : "Unexpected ID: " + dupOrderId);
+                        ck.put("timestamp", Instant.now().toString());
+                        publishEvent(session, "check_result", ck);
                         publishEvent(session, "log", taggedLog(pass ? "OK" : "ERROR", orderId,
                                 "Idempotency check: retried Order #" + orderId + " -> got #" + dupOrderId));
                     }
@@ -360,9 +391,14 @@ public class DemoService {
                         if (cancelResp.statusCode() == 200) {
                             cancelled.incrementAndGet();
                             emitOrderUpdate(session, orderId, "CANCELLED", "CANCELLED", "CLOSED",
-                                    null, null, null, null, "Cancelled by customer before payment");
+                                    null, null, null, null, "Cancelled by Customer #" + cust.id() + " before payment",
+                                    "Customer #" + cust.id());
                             publishEvent(session, "log", taggedLog("CANCELLED", orderId,
-                                    "Order #" + orderId + " cancelled by customer (PLACED)"));
+                                    "Order #" + orderId + " cancelled by Customer #" + cust.id() + " (PLACED)"));
+                            if (simulateAiSupport && cancelledAiAsked.compareAndSet(false, true)) {
+                                askAiSupport(session, baseUrl, orderId, cust.token(), "CANCELLED",
+                                        "Why was my order cancelled and what about my payment?", null);
+                            }
                             return;
                         }
                     }
@@ -382,12 +418,16 @@ public class DemoService {
                                 "X-Signature", badSig
                         ));
                         boolean pass = forgedResp.statusCode() == 401;
-                        publishEvent(session, "check_result", Map.of(
-                                "name", "forged_webhook",
-                                "label", "Forged Payment Webhook Rejected",
-                                "passed", pass,
-                                "detail", "HTTP " + forgedResp.statusCode() + (pass ? " Unauthorized (blocked)" : " unexpected")
-                        ));
+                        Map<String, Object> ck = new LinkedHashMap<>();
+                        ck.put("name", "forged_webhook");
+                        ck.put("label", "Forged Payment Webhook Rejected");
+                        ck.put("order_id", orderId);
+                        ck.put("http_status", forgedResp.statusCode());
+                        ck.put("expected", "HTTP 401 Unauthorized");
+                        ck.put("passed", pass);
+                        ck.put("detail", "HTTP " + forgedResp.statusCode() + (pass ? " Unauthorized (blocked)" : " unexpected"));
+                        ck.put("timestamp", Instant.now().toString());
+                        publishEvent(session, "check_result", ck);
                         publishEvent(session, "log", taggedLog(pass ? "OK" : "ERROR", orderId,
                                 "Security check: forged HMAC webhook returned HTTP " + forgedResp.statusCode()));
                     }
@@ -405,7 +445,8 @@ public class DemoService {
                     }
                     paid.incrementAndGet();
                     emitOrderUpdate(session, orderId, "PAID", "PLACED", "NOT_READY",
-                            null, null, null, null, "Payment confirmed (HMAC verified)");
+                            null, null, null, null, "Payment confirmed (HMAC verified)",
+                            "Payment Webhook");
                     publishEvent(session, "log", taggedLog("PAID", orderId,
                             "Order #" + orderId + " payment confirmed"));
 
@@ -416,12 +457,16 @@ public class DemoService {
                                 "X-Signature", sig
                         ));
                         boolean pass = replayResp.statusCode() == 409;
-                        publishEvent(session, "check_result", Map.of(
-                                "name", "replay_webhook",
-                                "label", "Replayed Payment Webhook Rejected",
-                                "passed", pass,
-                                "detail", "HTTP " + replayResp.statusCode() + (pass ? " Conflict (deduplicated)" : " unexpected")
-                        ));
+                        Map<String, Object> ck = new LinkedHashMap<>();
+                        ck.put("name", "replay_webhook");
+                        ck.put("label", "Replayed Payment Webhook Rejected");
+                        ck.put("order_id", orderId);
+                        ck.put("http_status", replayResp.statusCode());
+                        ck.put("expected", "HTTP 409 Conflict");
+                        ck.put("passed", pass);
+                        ck.put("detail", "HTTP " + replayResp.statusCode() + (pass ? " Conflict (deduplicated)" : " unexpected"));
+                        ck.put("timestamp", Instant.now().toString());
+                        publishEvent(session, "check_result", ck);
                         publishEvent(session, "log", taggedLog(pass ? "OK" : "ERROR", orderId,
                                 "Security check: replayed webhook event returned HTTP " + replayResp.statusCode()));
                     }
@@ -434,7 +479,8 @@ public class DemoService {
                             "{\"status\":\"ACCEPTED\"}", Map.of("Authorization", "Bearer " + rest.token()));
                     if (accResp.statusCode() == 200) {
                         emitOrderUpdate(session, orderId, "ACCEPTED", "ACCEPTED", "NOT_READY",
-                                null, null, null, null, "Restaurant #" + rest.id() + " started preparing");
+                                null, null, null, null, "Restaurant #" + rest.id() + " started preparing",
+                                "Restaurant #" + rest.id());
                         publishEvent(session, "log", taggedLog("ACCEPTED", orderId,
                                 "Order #" + orderId + " accepted by Restaurant #" + rest.id() + " (preparing food)"));
                     }
@@ -447,9 +493,14 @@ public class DemoService {
                         if (cancelResp.statusCode() == 200) {
                             cancelled.incrementAndGet();
                             emitOrderUpdate(session, orderId, "CANCELLED", "CANCELLED", "CLOSED",
-                                    null, null, null, null, "Cancelled by restaurant (out of stock)");
+                                    null, null, null, null, "Cancelled by Restaurant #" + rest.id() + " (out of stock)",
+                                    "Restaurant #" + rest.id());
                             publishEvent(session, "log", taggedLog("CANCELLED", orderId,
                                     "Order #" + orderId + " cancelled by Restaurant #" + rest.id() + " (out of stock)"));
+                            if (simulateAiSupport && cancelledAiAsked.compareAndSet(false, true)) {
+                                askAiSupport(session, baseUrl, orderId, cust.token(), "CANCELLED",
+                                        "Why was my order cancelled by the restaurant?", null);
+                            }
                             return;
                         }
                     }
@@ -464,35 +515,20 @@ public class DemoService {
                         ready.incrementAndGet();
                         readyTimeMs.put(orderId, System.currentTimeMillis());
                         emitOrderUpdate(session, orderId, "READY", "READY", "WAITING",
-                                null, null, null, null, "Food ready — searching nearby rider");
+                                null, null, null, null, "Food ready at Restaurant #" + rest.id() + " — searching nearby rider",
+                                "Restaurant #" + rest.id());
                         publishEvent(session, "log", taggedLog("READY", orderId,
                                 "Order #" + orderId + " is ready — queued via Kafka to find nearest rider"));
 
-                        // Live AI Support tool-calling check on order #1
+                        // Remember customer token for post-pickup ETA AI support check on first orders
+                        if (simulateAiSupport && (idx == 0 || (ordersCount >= 3 && idx == 1))) {
+                            session.orderCustomerTokens.put(orderId, cust.token());
+                        }
+
+                        // Live AI Support tool-calling check #1: right at READY (pre-assignment search / delay reason)
                         if (simulateAiSupport && idx == 0) {
-                            try {
-                                String askBody = objectMapper.writeValueAsString(Map.of(
-                                        "order_id", orderId,
-                                        "question", "Where is my order and why might it be delayed?"
-                                ));
-                                HttpResponse<String> aiResp = sendJson("POST", baseUrl + "/api/support/ask",
-                                        askBody, Map.of("Authorization", "Bearer " + cust.token()));
-                                if (aiResp.statusCode() == 200) {
-                                    JsonNode aiJson = objectMapper.readTree(aiResp.body());
-                                    publishEvent(session, "ai_support_result", Map.of(
-                                            "order_id", orderId,
-                                            "source", aiJson.path("source").asString("UNKNOWN"),
-                                            "delay_reason", aiJson.path("delayReason").asString("UNKNOWN"),
-                                            "tools_used", objectMapper.treeToValue(aiJson.path("tools_used"), List.class),
-                                            "answer", aiJson.path("answer").asString("")
-                                    ));
-                                    publishEvent(session, "log", taggedLog("OK", orderId,
-                                            "AI Support (" + aiJson.path("source").asString() + ") answered for Order #" + orderId));
-                                }
-                            } catch (Exception aiEx) {
-                                publishEvent(session, "log", taggedLog("INFO", orderId,
-                                        "AI Support check skipped: " + aiEx.getMessage()));
-                            }
+                            askAiSupport(session, baseUrl, orderId, cust.token(), "READY",
+                                    "Where is my order and why might it be delayed?", null);
                         }
                     } else {
                         errors.incrementAndGet();
@@ -554,6 +590,7 @@ public class DemoService {
                 + " | capacity_violations=" + capacityViolations.get()));
 
         publishEvent(session, "surge_update", surgeEvaluator.evaluateCurrent());
+        publishRiderLocations(session, riderLiveStates);
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("created", created.get());
         summary.put("paid", paid.get());
@@ -607,6 +644,7 @@ public class DemoService {
                                 ConcurrentHashMap<Long, double[]> orderDeliveryTarget,
                                 ConcurrentHashMap<Long, Set<Long>> orderAssignedRiders,
                                 ConcurrentHashMap<Long, AtomicInteger> riderActiveCount,
+                                ConcurrentHashMap<Long, RiderLiveState> riderLiveStates,
                                 Set<Long> thisRunOrders,
                                 Set<Long> deliveredThisRun) {
         // EvalActorService already seeded every rider in Redis GEO at t=0; stagger 5s pings & initial offer polls
@@ -622,16 +660,20 @@ public class DemoService {
             return;
         }
         // Spread riders across a ~3.4 km diameter matching the restaurant sectors (safely within 2 km initial dispatch radius)
-        double rAngle = riderIndex * 2.399963229728653 + 0.7;
-        double rDist = Math.min(0.015, 0.004 * Math.sqrt(riderIndex + 1.0));
-        double currLat = round6(BASE_LAT + rDist * Math.sin(rAngle));
-        double currLng = round6(BASE_LNG + rDist * Math.cos(rAngle));
+        double[] startPos = initialRiderCoords(riderIndex);
+        double currLat = startPos[0];
+        double currLng = startPos[1];
+        RiderLiveState liveState = riderLiveStates.get(rider.id());
         while (!stop.get()) {
             try {
                 long now = System.currentTimeMillis();
                 if (now - lastPingMs >= 5000L) {
                     if (sendLocation(baseUrl, rider, currLat, currLng, session)) {
                         lastPingMs = now;
+                        if (liveState != null) {
+                            liveState.lat = currLat;
+                            liveState.lng = currLng;
+                        }
                     }
                 }
 
@@ -651,7 +693,8 @@ public class DemoService {
                                 continue;
                             }
                             emitOrderUpdate(session, orderId, "OFFERED", "READY", "OFFERED",
-                                    rider.id(), null, null, null, "Offered to Rider #" + rider.id());
+                                    rider.id(), null, null, null, "Offered to Rider #" + rider.id(),
+                                    "Dispatch -> Rider #" + rider.id());
                             publishEvent(session, "log", taggedLog("OFFERED", orderId,
                                     "Order #" + orderId + " offered to Delivery Partner #" + rider.id()));
 
@@ -665,6 +708,10 @@ public class DemoService {
                             accepted.incrementAndGet();
                             orderAssignedRiders.computeIfAbsent(orderId, k -> ConcurrentHashMap.newKeySet()).add(rider.id());
                             int load = riderActiveCount.get(rider.id()).incrementAndGet();
+                            if (liveState != null) {
+                                liveState.activeOrders = load;
+                                liveState.currentOrderId = orderId;
+                            }
                             if (load > capacity) {
                                 capacityViolations.incrementAndGet();
                             }
@@ -673,7 +720,8 @@ public class DemoService {
                                 offerLatenciesMs.add(System.currentTimeMillis() - readyAt);
                             }
                             emitOrderUpdate(session, orderId, "ASSIGNED", "READY", "ASSIGNED",
-                                    rider.id(), null, null, null, "Assigned to Rider #" + rider.id() + " (load " + load + "/" + capacity + ")");
+                                    rider.id(), null, null, null, "Assigned to Rider #" + rider.id() + " (load " + load + "/" + capacity + ")",
+                                    "Rider #" + rider.id());
                             publishEvent(session, "log", taggedLog("ASSIGNED", orderId,
                                     "Order #" + orderId + " assigned to Rider #" + rider.id() + " (carrying " + load + "/" + capacity + ")"));
 
@@ -692,6 +740,10 @@ public class DemoService {
                                 currLat = round6(startLat + (pickup[0] - startLat) * frac);
                                 currLng = round6(startLng + (pickup[1] - startLng) * frac);
                                 sendLocation(baseUrl, rider, currLat, currLng, session);
+                                if (liveState != null) {
+                                    liveState.lat = currLat;
+                                    liveState.lng = currLng;
+                                }
                                 double legKm = GeoMath.haversineKm(currLat, currLng, pickup[0], pickup[1])
                                         + GeoMath.haversineKm(pickup[0], pickup[1], drop[0], drop[1]);
                                 long etaPre = GeoMath.estimateEtaSeconds(legKm,
@@ -699,7 +751,8 @@ public class DemoService {
                                         properties.getTracking().getAvgSpeedKmh());
                                 emitOrderUpdate(session, orderId, "ASSIGNED", "READY", "ASSIGNED",
                                         rider.id(), currLat, currLng, etaPre,
-                                        "Rider #" + rider.id() + " heading to restaurant (ETA " + etaPre + "s)");
+                                        "Rider #" + rider.id() + " heading to restaurant (ETA " + etaPre + "s)",
+                                        "Rider #" + rider.id());
                                 Thread.sleep(1100);
                             }
 
@@ -712,9 +765,17 @@ public class DemoService {
                                         properties.getTracking().getAvgSpeedKmh());
                                 emitOrderUpdate(session, orderId, "PICKED_UP", "PICKED_UP", "ASSIGNED",
                                         rider.id(), round6(pickup[0]), round6(pickup[1]), etaStart,
-                                        "Rider #" + rider.id() + " picked up food — heading to customer");
+                                        "Rider #" + rider.id() + " picked up food — heading to customer",
+                                        "Rider #" + rider.id());
                                 publishEvent(session, "log", taggedLog("PICKED_UP", orderId,
                                         "Order #" + orderId + " picked up by Rider #" + rider.id() + " (ETA " + etaStart + "s)"));
+
+                                // Live AI Support check #2: right after PICKED_UP so real Rider # & live Haversine ETA are included!
+                                String aiCustToken = session.orderCustomerTokens.remove(orderId);
+                                if (aiCustToken != null) {
+                                    askAiSupport(session, baseUrl, orderId, aiCustToken, "PICKED_UP",
+                                            "Where is my order now and what is the estimated ETA?", etaStart);
+                                }
 
                                 // Leg 2: move smoothly from restaurant -> customer in 4 GPS pings (~4.8s)
                                 int toDropSteps = 4;
@@ -724,6 +785,10 @@ public class DemoService {
                                     currLat = round6(pickup[0] + (drop[0] - pickup[0]) * frac);
                                     currLng = round6(pickup[1] + (drop[1] - pickup[1]) * frac);
                                     sendLocation(baseUrl, rider, currLat, currLng, session);
+                                    if (liveState != null) {
+                                        liveState.lat = currLat;
+                                        liveState.lng = currLng;
+                                    }
                                     if (step < toDropSteps) {
                                         double remKm = GeoMath.haversineKm(currLat, currLng, drop[0], drop[1]);
                                         long etaRem = GeoMath.estimateEtaSeconds(remKm,
@@ -731,7 +796,8 @@ public class DemoService {
                                                 properties.getTracking().getAvgSpeedKmh());
                                         emitOrderUpdate(session, orderId, "IN_TRANSIT", "PICKED_UP", "ASSIGNED",
                                                 rider.id(), currLat, currLng, etaRem,
-                                                "Rider #" + rider.id() + " moving closer (" + Math.round(frac * 100) + "%, ETA " + etaRem + "s)");
+                                                "Rider #" + rider.id() + " moving closer (" + Math.round(frac * 100) + "%, ETA " + etaRem + "s)",
+                                                "Rider #" + rider.id());
                                     }
                                 }
 
@@ -741,10 +807,15 @@ public class DemoService {
                                     if (deliveredThisRun.add(orderId)) {
                                         delivered.incrementAndGet();
                                     }
-                                    riderActiveCount.get(rider.id()).decrementAndGet();
+                                    int remainingLoad = Math.max(0, riderActiveCount.get(rider.id()).decrementAndGet());
+                                    if (liveState != null) {
+                                        liveState.activeOrders = remainingLoad;
+                                        liveState.currentOrderId = remainingLoad == 0 ? null : liveState.currentOrderId;
+                                    }
                                     emitOrderUpdate(session, orderId, "DELIVERED", "DELIVERED", "CLOSED",
                                             rider.id(), round6(drop[0]), round6(drop[1]), 0L,
-                                            "Delivered by Rider #" + rider.id() + " — slot freed");
+                                            "Delivered by Rider #" + rider.id() + " — slot freed",
+                                            "Rider #" + rider.id());
                                     publishEvent(session, "log", taggedLog("DELIVERED", orderId,
                                             "Order #" + orderId + " delivered by Rider #" + rider.id() + " ✓"));
                                 } else {
@@ -785,12 +856,13 @@ public class DemoService {
 
     private void emitOrderUpdate(DemoSession session, Long orderId, String stage, String status,
                                  String dispatchState, Long riderId, Double lat, Double lng,
-                                 Long etaSeconds, String detail) {
+                                 Long etaSeconds, String detail, String actorLabel) {
         Map<String, Object> evt = new LinkedHashMap<>();
         evt.put("order_id", orderId);
         evt.put("stage", stage);
         evt.put("status", status);
         evt.put("dispatch_state", dispatchState);
+        if (actorLabel != null) evt.put("actor_label", actorLabel);
         if (riderId != null) evt.put("rider_id", riderId);
         if (lat != null) evt.put("lat", lat);
         if (lng != null) evt.put("lng", lng);
@@ -798,6 +870,69 @@ public class DemoService {
         evt.put("detail", detail);
         evt.put("timestamp", Instant.now().toString());
         publishEvent(session, "order_update", evt);
+    }
+
+    private double[] initialRiderCoords(int riderIndex) {
+        double rAngle = riderIndex * 2.399963229728653 + 0.7;
+        double rDist = Math.min(0.015, 0.004 * Math.sqrt(riderIndex + 1.0));
+        return new double[]{
+                round6(BASE_LAT + rDist * Math.sin(rAngle)),
+                round6(BASE_LNG + rDist * Math.cos(rAngle))
+        };
+    }
+
+    private void publishRiderLocations(DemoSession session, ConcurrentHashMap<Long, RiderLiveState> riderLiveStates) {
+        List<Map<String, Object>> snapshot = new ArrayList<>(riderLiveStates.size());
+        for (RiderLiveState rs : riderLiveStates.values()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("rider_id", rs.riderId);
+            item.put("lat", rs.lat);
+            item.put("lng", rs.lng);
+            item.put("active", rs.activeOrders);
+            item.put("capacity", rs.capacity);
+            item.put("idle", rs.activeOrders == 0);
+            if (rs.currentOrderId != null) {
+                item.put("order_id", rs.currentOrderId);
+            }
+            snapshot.add(item);
+        }
+        publishEvent(session, "rider_locations", Map.of(
+                "riders", snapshot,
+                "timestamp", Instant.now().toString()
+        ));
+    }
+
+    private void askAiSupport(DemoSession session, String baseUrl, long orderId, String custToken,
+                              String stageLabel, String question, Long knownEtaSeconds) {
+        try {
+            String askBody = objectMapper.writeValueAsString(Map.of(
+                    "order_id", orderId,
+                    "question", question
+            ));
+            HttpResponse<String> aiResp = sendJson("POST", baseUrl + "/api/support/ask",
+                    askBody, Map.of("Authorization", "Bearer " + custToken));
+            if (aiResp.statusCode() == 200) {
+                JsonNode aiJson = objectMapper.readTree(aiResp.body());
+                Map<String, Object> payload = new LinkedHashMap<>();
+                payload.put("order_id", orderId);
+                payload.put("stage", stageLabel);
+                payload.put("question", question);
+                payload.put("source", aiJson.path("source").asString("UNKNOWN"));
+                payload.put("delay_reason", aiJson.path("delayReason").asString("UNKNOWN"));
+                payload.put("tools_used", objectMapper.treeToValue(aiJson.path("tools_used"), List.class));
+                payload.put("answer", aiJson.path("answer").asString(""));
+                if (knownEtaSeconds != null) {
+                    payload.put("eta_seconds", knownEtaSeconds);
+                }
+                payload.put("timestamp", Instant.now().toString());
+                publishEvent(session, "ai_support_result", payload);
+                publishEvent(session, "log", taggedLog("OK", orderId,
+                        "AI Support (" + aiJson.path("source").asString() + ") answered for Order #" + orderId + " [" + stageLabel + "]"));
+            }
+        } catch (Exception aiEx) {
+            publishEvent(session, "log", taggedLog("INFO", orderId,
+                    "AI Support check skipped: " + aiEx.getMessage()));
+        }
     }
 
     private void attachSubscriber(DemoSession session, SseEmitter emitter) {
@@ -924,6 +1059,22 @@ public class DemoService {
     private record BufferedEvent(String name, String json) {
     }
 
+    private static final class RiderLiveState {
+        final long riderId;
+        final int capacity;
+        volatile double lat;
+        volatile double lng;
+        volatile int activeOrders;
+        volatile Long currentOrderId;
+
+        RiderLiveState(long riderId, double lat, double lng, int capacity) {
+            this.riderId = riderId;
+            this.lat = lat;
+            this.lng = lng;
+            this.capacity = capacity;
+        }
+    }
+
     private static final class DemoSession {
         final String runId;
         final int ordersCount;
@@ -933,14 +1084,17 @@ public class DemoService {
         final AtomicBoolean stopThreads = new AtomicBoolean(false);
         final AtomicBoolean userStopped = new AtomicBoolean(false);
         final CopyOnWriteArrayList<SseEmitter> subscribers = new CopyOnWriteArrayList<>();
+        final ConcurrentHashMap<Long, String> orderCustomerTokens = new ConcurrentHashMap<>();
 
         String startedJson;
         String actorsJson;
         String lastSurgeJson;
-        String aiSupportJson;
+        String lastRiderLocationsJson;
         String summaryJson;
-        final Map<String, String> checkJsons = new LinkedHashMap<>();
+        final List<String> checkHistory = new ArrayList<>();
+        final List<String> aiSupportHistory = new ArrayList<>();
         final Map<Long, Map<String, Object>> orderSnapshots = new LinkedHashMap<>();
+        final Map<Long, List<Map<String, Object>>> orderHistories = new LinkedHashMap<>();
         final Deque<BufferedEvent> logBuffer = new ArrayDeque<>(MAX_BUFFERED_LOGS);
 
         DemoSession(String runId, int ordersCount, long sseTimeoutMs) {
@@ -955,21 +1109,40 @@ public class DemoService {
                 case "demo_started" -> startedJson = json;
                 case "actors_created" -> actorsJson = json;
                 case "surge_update" -> lastSurgeJson = json;
-                case "ai_support_result" -> aiSupportJson = json;
+                case "rider_locations" -> lastRiderLocationsJson = json;
                 case "demo_completed" -> summaryJson = json;
-                case "check_result" -> {
-                    if (payload instanceof Map<?, ?> m && m.get("name") != null) {
-                        checkJsons.put(String.valueOf(m.get("name")), json);
+                case "ai_support_result" -> {
+                    if (aiSupportHistory.size() >= MAX_BUFFERED_AI_HISTORY) {
+                        aiSupportHistory.remove(0);
                     }
+                    aiSupportHistory.add(json);
+                }
+                case "check_result" -> {
+                    if (checkHistory.size() >= MAX_BUFFERED_CHECK_HISTORY) {
+                        checkHistory.remove(0);
+                    }
+                    checkHistory.add(json);
                 }
                 case "order_update" -> {
                     if (payload instanceof Map<?, ?> raw && raw.get("order_id") instanceof Number oidNum) {
                         long oid = oidNum.longValue();
                         Map<String, Object> merged = orderSnapshots.computeIfAbsent(oid, k -> new LinkedHashMap<>());
                         merged.putAll((Map<String, Object>) raw);
+
+                        List<Map<String, Object>> hist = orderHistories.computeIfAbsent(oid, k -> new ArrayList<>());
+                        String stage = String.valueOf(raw.get("stage"));
+                        Map<String, Object> lastStep = hist.isEmpty() ? null : hist.get(hist.size() - 1);
+                        // Avoid flooding duplicate IN_TRANSIT frames while keeping every distinct milestone + latest transit update
+                        if (lastStep != null && "IN_TRANSIT".equals(stage) && "IN_TRANSIT".equals(lastStep.get("stage"))) {
+                            hist.set(hist.size() - 1, compactHistoryStep(raw));
+                        } else if (hist.size() < MAX_HISTORY_PER_ORDER) {
+                            hist.add(compactHistoryStep(raw));
+                        }
+
                         if (orderSnapshots.size() > MAX_BUFFERED_ORDERS) {
                             Long eldest = orderSnapshots.keySet().iterator().next();
                             orderSnapshots.remove(eldest);
+                            orderHistories.remove(eldest);
                         }
                     }
                 }
@@ -984,16 +1157,34 @@ public class DemoService {
             }
         }
 
+        private Map<String, Object> compactHistoryStep(Map<?, ?> raw) {
+            Map<String, Object> step = new LinkedHashMap<>();
+            if (raw.get("stage") != null) step.put("stage", raw.get("stage"));
+            if (raw.get("status") != null) step.put("status", raw.get("status"));
+            if (raw.get("actor_label") != null) step.put("actor_label", raw.get("actor_label"));
+            if (raw.get("rider_id") != null) step.put("rider_id", raw.get("rider_id"));
+            if (raw.get("lat") != null) step.put("lat", raw.get("lat"));
+            if (raw.get("lng") != null) step.put("lng", raw.get("lng"));
+            if (raw.get("eta_seconds") != null) step.put("eta_seconds", raw.get("eta_seconds"));
+            if (raw.get("detail") != null) step.put("detail", raw.get("detail"));
+            if (raw.get("timestamp") != null) step.put("timestamp", raw.get("timestamp"));
+            return step;
+        }
+
         List<BufferedEvent> buildReplaySnapshot(ObjectMapper mapper) {
             List<BufferedEvent> out = new ArrayList<>();
             if (startedJson != null) out.add(new BufferedEvent("demo_started", startedJson));
             if (actorsJson != null) out.add(new BufferedEvent("actors_created", actorsJson));
             if (lastSurgeJson != null) out.add(new BufferedEvent("surge_update", lastSurgeJson));
-            for (String cj : checkJsons.values()) out.add(new BufferedEvent("check_result", cj));
-            if (aiSupportJson != null) out.add(new BufferedEvent("ai_support_result", aiSupportJson));
-            for (Map<String, Object> snapshot : orderSnapshots.values()) {
+            if (lastRiderLocationsJson != null) out.add(new BufferedEvent("rider_locations", lastRiderLocationsJson));
+            for (String cj : checkHistory) out.add(new BufferedEvent("check_result", cj));
+            for (String aj : aiSupportHistory) out.add(new BufferedEvent("ai_support_result", aj));
+            for (Map.Entry<Long, Map<String, Object>> entry : orderSnapshots.entrySet()) {
                 try {
-                    out.add(new BufferedEvent("order_update", mapper.writeValueAsString(snapshot)));
+                    Map<String, Object> enriched = new LinkedHashMap<>(entry.getValue());
+                    List<Map<String, Object>> hist = orderHistories.get(entry.getKey());
+                    if (hist != null) enriched.put("history", hist);
+                    out.add(new BufferedEvent("order_update", mapper.writeValueAsString(enriched)));
                 } catch (Exception ignored) {
                 }
             }
