@@ -518,7 +518,7 @@
         </div>
         <div class="field">
           <label for="ridersInput">Riders</label>
-          <input id="ridersInput" type="number" min="1" value="5" />
+          <input id="ridersInput" type="number" min="0" value="5" title="Set 0 to demo NO_RIDER_AVAILABLE → auto-cancel & refund after 120s" />
         </div>
         <div class="field">
           <label for="restaurantsInput">Restaurants</label>
@@ -1360,7 +1360,8 @@
 
     function startDemo() {
       const orders = Math.max(1, Number(document.getElementById('ordersInput').value) || 10);
-      const riders = Math.max(1, Number(document.getElementById('ridersInput').value) || 5);
+      const rawRiders = document.getElementById('ridersInput').value;
+      const riders = rawRiders === '' ? 5 : Math.max(0, Number(rawRiders));
       const restaurants = Math.max(1, Number(document.getElementById('restaurantsInput').value) || 3);
       const capacity = Math.max(1, Number(document.getElementById('capInput').value) || 2);
       const durationSeconds = Math.max(0, Number(document.getElementById('durationInput').value) || 0);

@@ -4,9 +4,12 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.example.tomato.common.config.TomatoProperties;
 import org.example.tomato.common.util.GeoMath;
+import org.example.tomato.dispatch.NoRiderRefundService;
 import org.example.tomato.dispatch.OfferRepository;
 import org.example.tomato.dispatch.SurgeEvaluator;
+import org.example.tomato.order.Order;
 import org.example.tomato.order.OrderRepository;
+import org.example.tomato.order.OrderStatus;
 import org.example.tomato.payment.PaymentWebhookVerifier;
 import org.example.tomato.rider.RiderLocationService;
 import org.example.tomato.rider.RiderRepository;
@@ -123,7 +126,7 @@ public class DemoService {
                                       boolean simulateSecurityChecks,
                                       boolean simulateAiSupport) {
         int ordersCount = Math.max(1, requestedOrders);
-        int ridersCount = Math.max(1, requestedRiders);
+        int ridersCount = Math.max(0, requestedRiders);
         int capacity = Math.max(1, requestedCapacity);
         int restaurantsCount = requestedRestaurants > 0
                 ? Math.max(1, requestedRestaurants)
@@ -210,8 +213,14 @@ public class DemoService {
                 "restaurants", restaurants.size(),
                 "customers", customers.size()
         ));
-        publishEvent(session, "log", logLine("OK",
-                "Actors created & riders seeded into Redis GEO. Starting concurrent rider workers..."));
+        if (riders.isEmpty()) {
+            publishEvent(session, "log", logLine("INFO",
+                    "0 riders mode: orders will wait in READY/WAITING, then auto-cancel & refund after "
+                            + properties.getDispatch().getNoRiderCancelSeconds() + "s."));
+        } else {
+            publishEvent(session, "log", logLine("OK",
+                    "Actors created & riders seeded into Redis GEO. Starting concurrent rider workers..."));
+        }
 
         AtomicInteger created = new AtomicInteger();
         AtomicInteger paid = new AtomicInteger();
@@ -553,19 +562,52 @@ public class DemoService {
         orderPool.shutdown();
 
         if (!session.userStopped.get()) {
-            publishEvent(session, "log", logLine("INFO",
-                    ready.get() + " orders marked READY. Waiting for all deliveries to finish..."));
+            if (riders.isEmpty()) {
+                publishEvent(session, "log", logLine("INFO",
+                        ready.get() + " orders marked READY with 0 riders. Watching for auto-cancel & refund after "
+                                + properties.getDispatch().getNoRiderCancelSeconds() + "s..."));
+            } else {
+                publishEvent(session, "log", logLine("INFO",
+                        ready.get() + " orders marked READY. Waiting for all deliveries to finish..."));
+            }
         }
 
-        // Wait until all ready orders are delivered (or user clicks Stop Demo)
+        // Wait until all ready orders are delivered (or auto-cancelled when riders=0, or user clicks Stop Demo)
         List<Long> riderIds = riders.stream().map(Actor::id).toList();
+        Set<Long> autoRefundedThisRun = ConcurrentHashMap.newKeySet();
         try {
             long estTravelMs = (ordersCount * 10_000L) / Math.max(1, ridersCount);
-            long drainBufferMs = Math.max(180_000L, estTravelMs + 120_000L);
+            long cancelWaitMs = riders.isEmpty() ? (properties.getDispatch().getNoRiderCancelSeconds() * 1000L) + 45_000L : 0L;
+            long drainBufferMs = Math.max(Math.max(180_000L, cancelWaitMs), estTravelMs + 120_000L);
             long deadlineMs = System.currentTimeMillis() + (durationSeconds * 1000L) + drainBufferMs;
+            long lastDbPollMs = 0L;
             while (!session.userStopped.get()
-                    && delivered.get() < ready.get()
+                    && (delivered.get() + autoRefundedThisRun.size()) < ready.get()
                     && System.currentTimeMillis() < deadlineMs) {
+                long now = System.currentTimeMillis();
+                if (riders.isEmpty() && !thisRunOrders.isEmpty() && now - lastDbPollMs >= 2000L) {
+                    lastDbPollMs = now;
+                    List<Order> dbOrders = orderRepository.findAllById(thisRunOrders);
+                    for (Order o : dbOrders) {
+                        if (o.getStatus() == OrderStatus.CANCELLED
+                                && NoRiderRefundService.CANCELLATION_REASON.equals(o.getCancellationReason())
+                                && autoRefundedThisRun.add(o.getId())) {
+                            cancelled.incrementAndGet();
+                            emitOrderUpdate(session, o.getId(), "CANCELLED", "CANCELLED", "CLOSED",
+                                    null, null, null, null,
+                                    "No rider available after " + properties.getDispatch().getNoRiderCancelSeconds()
+                                            + "s — auto-cancelled & payment refunded",
+                                    "Auto-Refund Sweeper");
+                            publishEvent(session, "log", taggedLog("CANCELLED", o.getId(),
+                                    "Order #" + o.getId() + " auto-cancelled & refunded (no rider available)"));
+                            String aiCustToken = session.orderCustomerTokens.remove(o.getId());
+                            if (aiCustToken != null) {
+                                askAiSupport(session, baseUrl, o.getId(), aiCustToken, "CANCELLED",
+                                        "Why was my order cancelled and has my payment been refunded?", null);
+                            }
+                        }
+                    }
+                }
                 Thread.sleep(250);
             }
         } finally {
@@ -573,7 +615,9 @@ public class DemoService {
             ridersDone.await();
             // Immediately retire this demo run's riders from Redis GEO so the next demo run
             // never offers new orders to dead worker threads from this run (which would wait 30s to expire).
-            riderLocationService.removeRiders(riderIds);
+            if (!riderIds.isEmpty()) {
+                riderLocationService.removeRiders(riderIds);
+            }
             if (session.userStopped.get()) {
                 int cleaned = cleanupStoppedRun(thisRunOrders, riderIds);
                 cancelled.addAndGet(cleaned);
