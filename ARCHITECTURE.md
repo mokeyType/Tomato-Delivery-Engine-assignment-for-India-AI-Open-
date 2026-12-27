@@ -65,24 +65,24 @@ sequenceDiagram
     P->>API: POST /api/payments/webhook (HMAC X-Signature)
     API->>DB: Dedup event_id, mark payment SUCCEEDED
     R->>API: POST /api/orders/:id/status (ACCEPTED)
-    API->>DB: Verify payment SUCCEEDED -> ACCEPTED
+    API->>DB: Verify payment SUCCEEDED, transition to ACCEPTED
     R->>API: POST /api/orders/:id/status (READY)
     API->>DB: Mark READY/WAITING + insert outbox_events (order.ready)
     API-->>R: 200 OK (never dispatches inside HTTP request)
     DB->>K: OutboxRelay batches & publishes order.ready
     K->>W: DispatchKafkaListener consumes event
-    W->>RD: Pipelined GEORADIUS + ZSCORE + HMGET (2 -> 4 -> 6 -> 10 km)
-    alt No eligible rider yet (>= 20s wait)
+    W->>RD: Pipelined GEORADIUS, ZSCORE, HMGET (2 to 4 to 6 to 10 km)
+    alt No eligible rider yet (wait 20s or more)
         W->>SSE: Emit DISPATCH_DELAY_NOTICE (radius, auto_refund_in_seconds)
-        W->>DB: Retry every 5s; auto-cancel & REFUND after 300s
+        W->>DB: Retry every 5s, auto-cancel and REFUND after 300s
     else Eligible rider found
-        W->>DB: Lock order -> rider, reserve slot, insert PENDING offer (30s)
+        W->>DB: Lock order then rider, reserve slot, insert PENDING offer (30s)
         D->>API: GET /api/riders/:id/offers
         D->>API: POST /api/riders/:id/offers/:offerId/accept
-        API->>DB: Check dbNow < expires_at, convert slot, insert ACTIVE assignment
-        D->>API: POST /api/riders/:id/location (every 5s -> Redis Lua only)
-        D->>API: POST /api/orders/:id/status (PICKED_UP -> DELIVERED)
-        API-->>C: GET /api/orders/:id/track (SSE + live Haversine ETA)
+        API->>DB: Check dbNow less than expires_at, convert slot, insert ACTIVE assignment
+        D->>API: POST /api/riders/:id/location (every 5s to Redis Lua only)
+        D->>API: POST /api/orders/:id/status (PICKED_UP to DELIVERED)
+        API-->>C: GET /api/orders/:id/track (SSE and live Haversine ETA)
     end
 ```
 
