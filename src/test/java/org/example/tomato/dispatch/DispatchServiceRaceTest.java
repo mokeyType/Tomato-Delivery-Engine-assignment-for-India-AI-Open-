@@ -64,6 +64,7 @@ class DispatchServiceRaceTest {
                 orderRepository, offerRepository, assignmentRepository, riderRepository,
                 riderLocationService, outboxService, new RouteBatchingEvaluator(props),
                 new SurgeEvaluator(orderRepository, riderLocationService, props),
+                org.mockito.Mockito.mock(org.example.tomato.tracking.SseTrackingGateway.class),
                 transactionTemplate, retry, props
         );
         riderActor = new AuthenticatedUser(50L, "rider@test.local", UserRole.RIDER);

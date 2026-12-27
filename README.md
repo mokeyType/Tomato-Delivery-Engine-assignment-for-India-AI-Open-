@@ -81,7 +81,7 @@ python scripts/simulator.py --base-url http://localhost:8080 --orders 300 --ride
 | **Bonus 2** | Surge-aware assignment + delay notices | Done & Live | `SurgeEvaluator` + `GET /api/ops/surge` |
 | **Bonus 3** | Per-actor rate limiting (never IP-only) | Done & Live | `ActorRateLimitFilter` keyed by JWT `userId` |
 | **Extra** | Pre-order serviceability check | Done & Live | `GET /api/orders/serviceability` (enforcement opt-in via env flag) |
-| **Extra** | No-rider auto-cancel & refund (`120s`) | Done & Live | `NoRiderRefundService` + `PaymentStatus.REFUNDED` |
+| **Extra** | No-rider auto-cancel & refund (`300s`) | Done & Live | `NoRiderRefundService` + `PaymentStatus.REFUNDED` + live SSE notice |
 | **Extra** | Live Demo Console with resume/reattach & Stop Demo | Done & Live | `/` with Leaflet map, capped `<1 MB` replay buffer |
 
 ## Required Environment Variables
@@ -95,7 +95,7 @@ python scripts/simulator.py --base-url http://localhost:8080 --orders 300 --ride
 | `PAYMENT_WEBHOOK_SECRET` | HMAC-SHA256 webhook secret | `whsec_aiopen_r2_test` |
 | `EVAL_ENABLED` | Enables `POST /api/eval/actors` & live demo `/` | `true` on evaluation deployment |
 | `SERVICEABILITY_ENFORCE_ON_ORDER` | Hard-block unserviceable `POST /api/orders` | `false` (default, eval-safe) |
-| `DISPATCH_NO_RIDER_CANCEL_SECONDS` | Auto-cancel & refund timeout | `120` |
+| `DISPATCH_NO_RIDER_CANCEL_SECONDS` | Auto-cancel & refund timeout | `300` |
 | `AI_ENABLED` / `AI_API_KEY` / `AI_MODEL` / `AI_BASE_URL` | OpenAI/Gemini tool-calling support | Optional; falls back deterministically |
 
 ## API Contract

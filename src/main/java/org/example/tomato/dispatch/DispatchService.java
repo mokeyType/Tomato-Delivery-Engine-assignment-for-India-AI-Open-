@@ -14,6 +14,9 @@ import org.example.tomato.order.OrderStatus;
 import org.example.tomato.rider.Rider;
 import org.example.tomato.rider.RiderLocationService;
 import org.example.tomato.rider.RiderRepository;
+import org.example.tomato.tracking.SseTrackingGateway;
+import org.example.tomato.tracking.TrackingDtos;
+import org.example.tomato.tracking.TrackingService;
 import org.example.tomato.user.UserRole;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -25,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Authoritative dispatch engine.
@@ -44,9 +48,11 @@ public class DispatchService {
     private final OutboxService outboxService;
     private final RouteBatchingEvaluator routeBatchingEvaluator;
     private final SurgeEvaluator surgeEvaluator;
+    private final SseTrackingGateway sseTrackingGateway;
     private final TransactionTemplate transactionTemplate;
     private final TransactionRetryExecutor retryExecutor;
     private final TomatoProperties properties;
+    private final ConcurrentHashMap<Long, Long> lastDelayNoticeMs = new ConcurrentHashMap<>();
 
     public DispatchDtos.OffersResponse listPendingOffers(AuthenticatedUser actor, Long riderId) {
         requireMatchingRider(actor, riderId);
@@ -134,6 +140,7 @@ public class DispatchService {
                 refreshCache(result.cacheState());
             }
             if (result.status() == OfferAttemptStatus.OFFERED) {
+                lastDelayNoticeMs.remove(orderId);
                 log.info("Created offer {} for order {} -> rider {} ({} km, batched={}, detour={} km, surge={} x{}, radius={} km)",
                         result.offerId(), orderId, riderId,
                         String.format("%.3f", rc.candidate().distanceKm()),
@@ -153,8 +160,27 @@ public class DispatchService {
             long cancelSec = properties.getDispatch().getNoRiderCancelSeconds();
             if (waitSec >= 20 && cancelSec > waitSec) {
                 long remainingSec = cancelSec - waitSec;
-                log.info("Order {} reached max search radius ({} km) — still searching; auto-cancel/refund in {}s (est extra wait {}s)",
-                        orderId, searchRadiusKm, remainingSec, surge.estimatedExtraWaitSeconds());
+                long nowMs = System.currentTimeMillis();
+                Long prevNotice = lastDelayNoticeMs.get(orderId);
+                if (prevNotice == null || (nowMs - prevNotice) >= 15_000L) {
+                    lastDelayNoticeMs.put(orderId, nowMs);
+                    String notice = TrackingService.formatSearchingNotice(searchRadiusKm, remainingSec);
+                    log.info("Order {} reached max search radius ({} km) — still searching; auto-cancel/refund in {}s (est extra wait {}s)",
+                            orderId, searchRadiusKm, remainingSec, surge.estimatedExtraWaitSeconds());
+                    sseTrackingGateway.publishEvent(new TrackingDtos.TrackingEvent(
+                            "DISPATCH_DELAY_NOTICE",
+                            orderId,
+                            OrderStatus.READY,
+                            DispatchState.WAITING,
+                            null,
+                            null,
+                            null,
+                            ctx.dbNow(),
+                            notice,
+                            searchRadiusKm,
+                            remainingSec
+                    ));
+                }
             }
         }
         scheduleRetry(orderId, 5);

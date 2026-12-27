@@ -10,6 +10,7 @@ import org.example.tomato.common.util.GeoMath;
 import org.example.tomato.dispatch.Assignment;
 import org.example.tomato.dispatch.AssignmentRepository;
 import org.example.tomato.dispatch.AssignmentStatus;
+import org.example.tomato.order.DispatchState;
 import org.example.tomato.order.Order;
 import org.example.tomato.order.OrderRepository;
 import org.example.tomato.order.OrderStatus;
@@ -18,6 +19,7 @@ import org.example.tomato.user.UserRole;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 
@@ -69,6 +71,10 @@ public class TrackingService {
     private TrackingDtos.TrackingEvent buildEvent(String eventType, Order order, Long assignedRiderId) {
         LatLng riderLocation = null;
         Long etaSeconds = null;
+        String notice = null;
+        Double searchRadiusKm = null;
+        Long autoRefundInSeconds = null;
+        Instant now = Instant.now();
 
         if (!order.getStatus().isTerminal() && assignedRiderId != null) {
             Optional<RiderLocationService.RiderSnapshot> locOpt =
@@ -76,6 +82,18 @@ public class TrackingService {
             if (locOpt.isPresent()) {
                 riderLocation = locOpt.get().location();
                 etaSeconds = computeEtaSeconds(order, riderLocation);
+            }
+        } else if (order.getStatus() == OrderStatus.READY
+                && order.getDispatchState() == DispatchState.WAITING
+                && order.getReadyAt() != null) {
+            long waitSec = Math.max(0L, Duration.between(order.getReadyAt(), now).getSeconds());
+            if (waitSec >= 20) {
+                long cancelSec = properties.getDispatch().getNoRiderCancelSeconds();
+                double maxRadius = Math.max(properties.getSurge().getMaxRadiusKm(), 10.0);
+                long remaining = Math.max(0L, cancelSec - waitSec);
+                searchRadiusKm = maxRadius;
+                autoRefundInSeconds = remaining;
+                notice = formatSearchingNotice(maxRadius, remaining);
             }
         }
 
@@ -87,8 +105,19 @@ public class TrackingService {
                 assignedRiderId,
                 riderLocation,
                 etaSeconds,
-                Instant.now()
+                now,
+                notice,
+                searchRadiusKm,
+                autoRefundInSeconds
         );
+    }
+
+    public static String formatSearchingNotice(double radiusKm, long remainingSeconds) {
+        String radiusTxt = (radiusKm == Math.rint(radiusKm))
+                ? String.valueOf((long) radiusKm)
+                : String.format("%.1f", radiusKm);
+        return "Searching up to " + radiusTxt + " km — no rider available yet, it may take extra time (auto-refund in "
+                + remainingSeconds + "s if still unassigned).";
     }
 
     /**

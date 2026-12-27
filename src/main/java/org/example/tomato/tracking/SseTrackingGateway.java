@@ -73,12 +73,19 @@ public class SseTrackingGateway {
         if (event == null) {
             return;
         }
+        publishEvent(event);
+    }
+
+    public void publishEvent(TrackingDtos.TrackingEvent event) {
+        if (event == null) {
+            return;
+        }
         try {
             String json = objectMapper.writeValueAsString(event);
             redisTemplate.convertAndSend(properties.getTracking().getPubsubChannel(), json);
         } catch (Exception ex) {
             log.warn("Redis Pub/Sub unavailable for order {}, falling back to local SSE delivery: {}",
-                    orderId, ex.getMessage());
+                    event.orderId(), ex.getMessage());
             deliverLocally(event);
         }
     }

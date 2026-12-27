@@ -179,6 +179,11 @@
     }
     .order-id { font-weight: 700; font-size: 14px; }
     .order-summary { font-size: 12.5px; color: #cbd5e1; margin-bottom: 8px; }
+    .order-notice {
+      font-size: 11.5px; color: #fcd34d; background: rgba(245,158,11,0.12);
+      border: 1px solid rgba(245,158,11,0.35); border-radius: 8px;
+      padding: 6px 9px; margin-bottom: 8px; line-height: 1.35;
+    }
     .stage-pill {
       font-size: 10.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
       letter-spacing: 0.03em; font-family: ui-monospace, monospace; white-space: nowrap;
@@ -518,7 +523,7 @@
         </div>
         <div class="field">
           <label for="ridersInput">Riders</label>
-          <input id="ridersInput" type="number" min="0" value="5" title="Set 0 to demo NO_RIDER_AVAILABLE → auto-cancel & refund after 120s" />
+          <input id="ridersInput" type="number" min="0" value="5" title="Set 0 to demo NO_RIDER_AVAILABLE → max-radius live notice → auto-cancel & refund after 300s" />
         </div>
         <div class="field">
           <label for="restaurantsInput">Restaurants</label>
@@ -971,10 +976,13 @@
           lat: evt.lat,
           lng: evt.lng,
           eta_seconds: evt.eta_seconds,
+          notice: evt.notice,
           detail: evt.detail,
           timestamp: evt.timestamp || new Date().toISOString()
         };
         if (last && evt.stage === 'IN_TRANSIT' && last.stage === 'IN_TRANSIT') {
+          hist[hist.length - 1] = step;
+        } else if (last && evt.stage === 'READY' && last.stage === 'READY' && evt.notice && last.notice) {
           hist[hist.length - 1] = step;
         } else {
           hist.push(step);
@@ -1015,6 +1023,8 @@
       const etaText = merged.eta_seconds != null ? formatEtaLabel(merged.eta_seconds) : '—';
       const humanText = STAGE_FRIENDLY[merged.stage] || merged.detail || '';
       const badgeLabel = STAGE_BADGE[merged.stage] || merged.stage;
+      const showNotice = merged.notice && merged.stage === 'READY' && merged.dispatch_state === 'WAITING';
+      const noticeHtml = showNotice ? `<div class="order-notice">⚠ ${escapeHtml(merged.notice)}</div>` : '';
 
       card.innerHTML = `
         <div class="order-top">
@@ -1026,6 +1036,7 @@
           </div>
         </div>
         <div class="order-summary">${escapeHtml(humanText)}</div>
+        ${noticeHtml}
         <div class="steps-bar">${stepsHtml}</div>
         <div class="order-meta">
           <span><strong>${riderText}</strong></span>

@@ -13,6 +13,7 @@ import org.example.tomato.order.OrderStatus;
 import org.example.tomato.payment.PaymentWebhookVerifier;
 import org.example.tomato.rider.RiderLocationService;
 import org.example.tomato.rider.RiderRepository;
+import org.example.tomato.tracking.TrackingService;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -575,12 +576,15 @@ public class DemoService {
         // Wait until all ready orders are delivered (or auto-cancelled when riders=0, or user clicks Stop Demo)
         List<Long> riderIds = riders.stream().map(Actor::id).toList();
         Set<Long> autoRefundedThisRun = ConcurrentHashMap.newKeySet();
+        ConcurrentHashMap<Long, Long> lastDemoNoticeMs = new ConcurrentHashMap<>();
         try {
             long estTravelMs = (ordersCount * 10_000L) / Math.max(1, ridersCount);
             long cancelWaitMs = riders.isEmpty() ? (properties.getDispatch().getNoRiderCancelSeconds() * 1000L) + 45_000L : 0L;
             long drainBufferMs = Math.max(Math.max(180_000L, cancelWaitMs), estTravelMs + 120_000L);
             long deadlineMs = System.currentTimeMillis() + (durationSeconds * 1000L) + drainBufferMs;
             long lastDbPollMs = 0L;
+            long cancelAfterSec = properties.getDispatch().getNoRiderCancelSeconds();
+            double maxRadiusKm = Math.max(properties.getSurge().getMaxRadiusKm(), 10.0);
             while (!session.userStopped.get()
                     && (delivered.get() + autoRefundedThisRun.size()) < ready.get()
                     && System.currentTimeMillis() < deadlineMs) {
@@ -595,7 +599,7 @@ public class DemoService {
                             cancelled.incrementAndGet();
                             emitOrderUpdate(session, o.getId(), "CANCELLED", "CANCELLED", "CLOSED",
                                     null, null, null, null,
-                                    "No rider available after " + properties.getDispatch().getNoRiderCancelSeconds()
+                                    "No rider available after " + cancelAfterSec
                                             + "s — auto-cancelled & payment refunded",
                                     "Auto-Refund Sweeper");
                             publishEvent(session, "log", taggedLog("CANCELLED", o.getId(),
@@ -604,6 +608,28 @@ public class DemoService {
                             if (aiCustToken != null) {
                                 askAiSupport(session, baseUrl, o.getId(), aiCustToken, "CANCELLED",
                                         "Why was my order cancelled and has my payment been refunded?", null);
+                            }
+                        } else if (o.getStatus() == OrderStatus.READY && o.getReadyAt() != null) {
+                            long waitSec = Math.max(0L, Duration.between(o.getReadyAt(), Instant.now()).getSeconds());
+                            Long prevNotice = lastDemoNoticeMs.get(o.getId());
+                            if (waitSec >= 20 && cancelAfterSec > waitSec && (prevNotice == null || now - prevNotice >= 15_000L)) {
+                                lastDemoNoticeMs.put(o.getId(), now);
+                                long remainingSec = cancelAfterSec - waitSec;
+                                String notice = TrackingService.formatSearchingNotice(maxRadiusKm, remainingSec);
+                                Map<String, Object> noticeEvt = new LinkedHashMap<>();
+                                noticeEvt.put("order_id", o.getId());
+                                noticeEvt.put("stage", "READY");
+                                noticeEvt.put("status", "READY");
+                                noticeEvt.put("dispatch_state", "WAITING");
+                                noticeEvt.put("actor_label", "Dispatch Search");
+                                noticeEvt.put("notice", notice);
+                                noticeEvt.put("search_radius_km", maxRadiusKm);
+                                noticeEvt.put("auto_refund_in_seconds", remainingSec);
+                                noticeEvt.put("detail", notice);
+                                noticeEvt.put("timestamp", Instant.now().toString());
+                                publishEvent(session, "order_update", noticeEvt);
+                                publishEvent(session, "log", taggedLog("READY", o.getId(),
+                                        "Order #" + o.getId() + " — " + notice));
                             }
                         }
                     }
@@ -1176,8 +1202,11 @@ public class DemoService {
                         List<Map<String, Object>> hist = orderHistories.computeIfAbsent(oid, k -> new ArrayList<>());
                         String stage = String.valueOf(raw.get("stage"));
                         Map<String, Object> lastStep = hist.isEmpty() ? null : hist.get(hist.size() - 1);
-                        // Avoid flooding duplicate IN_TRANSIT frames while keeping every distinct milestone + latest transit update
+                        // Avoid flooding duplicate IN_TRANSIT or repeated READY waiting notices while keeping the latest update
                         if (lastStep != null && "IN_TRANSIT".equals(stage) && "IN_TRANSIT".equals(lastStep.get("stage"))) {
+                            hist.set(hist.size() - 1, compactHistoryStep(raw));
+                        } else if (lastStep != null && "READY".equals(stage) && "READY".equals(lastStep.get("stage"))
+                                && raw.get("notice") != null && lastStep.get("notice") != null) {
                             hist.set(hist.size() - 1, compactHistoryStep(raw));
                         } else if (hist.size() < MAX_HISTORY_PER_ORDER) {
                             hist.add(compactHistoryStep(raw));
@@ -1210,6 +1239,9 @@ public class DemoService {
             if (raw.get("lat") != null) step.put("lat", raw.get("lat"));
             if (raw.get("lng") != null) step.put("lng", raw.get("lng"));
             if (raw.get("eta_seconds") != null) step.put("eta_seconds", raw.get("eta_seconds"));
+            if (raw.get("notice") != null) step.put("notice", raw.get("notice"));
+            if (raw.get("search_radius_km") != null) step.put("search_radius_km", raw.get("search_radius_km"));
+            if (raw.get("auto_refund_in_seconds") != null) step.put("auto_refund_in_seconds", raw.get("auto_refund_in_seconds"));
             if (raw.get("detail") != null) step.put("detail", raw.get("detail"));
             if (raw.get("timestamp") != null) step.put("timestamp", raw.get("timestamp"));
             return step;
