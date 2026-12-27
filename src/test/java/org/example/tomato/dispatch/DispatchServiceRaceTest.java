@@ -142,7 +142,9 @@ class DispatchServiceRaceTest {
         when(offerRepository.existsByOrderIdAndStatus(100L, OfferStatus.PENDING)).thenReturn(false);
         when(assignmentRepository.existsByOrderIdAndStatus(100L, AssignmentStatus.ACTIVE)).thenReturn(false);
         when(orderRepository.currentDatabaseTime()).thenReturn(dbNow);
-        when(offerRepository.findRecentlyAttemptedRiderIds(any(), any())).thenReturn(Set.of());
+        when(offerRepository.findAttemptStatsByOrderId(100L)).thenReturn(List.of());
+        when(offerRepository.findAttemptStatsForOrderAndRider(100L, 1L)).thenReturn(List.of());
+        when(offerRepository.findAttemptStatsForOrderAndRider(100L, 2L)).thenReturn(List.of());
         when(riderLocationService.findNearestEligibleRiders(anyDouble(), anyDouble(), anyDouble(), anyInt()))
                 .thenReturn(List.of(
                         new RiderLocationService.CandidateRider(1L, 0.2),

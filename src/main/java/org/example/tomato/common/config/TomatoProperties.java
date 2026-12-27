@@ -58,6 +58,7 @@ public class TomatoProperties {
         private long offerExpirySeconds = 30;
         private long riderOfflineSeconds = 60;
         private long exclusionWindowSeconds = 60;
+        private int maxOffersPerRiderPerOrder = 2;
         private long outboxPollMs = 250;
         private int maxTxAttempts = 3;
         private long expiryPollMs = 1000;

@@ -66,7 +66,9 @@ public class DispatchService {
     }
 
     /**
-     * Attempts to offer a READY/WAITING order to the nearest eligible online rider.
+     * Attempts to offer a READY/WAITING order to the fairest eligible online rider.
+     * Priority: lowest attempt count for this order -> lowest ranking score (distance minus batching bonus) -> riderId.
+     * Retains per-rider cooldown (measured from resolved_at) and max attempts per rider per order as safety guards.
      * Safe to invoke concurrently and repeatedly on duplicate Kafka events.
      */
     public boolean attemptDispatchOrder(Long orderId) {
@@ -80,13 +82,12 @@ public class DispatchService {
                 return null;
             }
             Instant dbNow = orderRepository.currentDatabaseTime();
-            Instant exclusionSince = dbNow.minusSeconds(properties.getDispatch().getExclusionWindowSeconds());
-            Set<Long> excluded = offerRepository.findRecentlyAttemptedRiderIds(orderId, exclusionSince);
+            Map<Long, RiderAttemptStats> attemptStats = loadAttemptStatsByOrder(orderId);
             return new DispatchContext(
                     order,
                     order.getPickupLatitude().doubleValue(),
                     order.getPickupLongitude().doubleValue(),
-                    excluded,
+                    attemptStats,
                     dbNow
             );
         });
@@ -95,32 +96,48 @@ public class DispatchService {
             return false;
         }
 
+        int maxAttempts = Math.max(1, properties.getDispatch().getMaxOffersPerRiderPerOrder());
+        long cooldownSeconds = Math.max(0L, properties.getDispatch().getExclusionWindowSeconds());
+        Instant cooldownSince = ctx.dbNow().minusSeconds(cooldownSeconds);
+
         // Compute live surge snapshot strictly OUTSIDE any SQL write lock
         SurgeEvaluator.SurgeSnapshot surge = surgeEvaluator.evaluateCurrent();
         double searchRadiusKm = resolveSearchRadiusKm(ctx.order(), ctx.dbNow(), surge);
 
-        // Redis candidate lookup happens strictly OUTSIDE any SQL transaction/lock
-        List<RiderLocationService.CandidateRider> candidates;
-        try {
-            candidates = riderLocationService.findNearestEligibleRiders(
-                    ctx.pickupLat(), ctx.pickupLng(), searchRadiusKm, 50);
-        } catch (Exception ex) {
-            log.warn("Redis unavailable during dispatch search for order {}: {}", orderId, ex.getMessage());
-            scheduleRetry(orderId, 5);
-            return false;
+        // Redis candidate lookup happens strictly OUTSIDE any SQL transaction/lock.
+        // Start with 50 candidates; if every returned rider is exhausted/on cooldown, expand once to 200
+        // so unattempted riders are never hidden behind previously attempted closer riders.
+        List<RiderLocationService.CandidateRider> eligibleCandidates = List.of();
+        int[] candidateLimits = {50, 200};
+        for (int limit : candidateLimits) {
+            List<RiderLocationService.CandidateRider> candidates;
+            try {
+                candidates = riderLocationService.findNearestEligibleRiders(
+                        ctx.pickupLat(), ctx.pickupLng(), searchRadiusKm, limit);
+            } catch (Exception ex) {
+                log.warn("Redis unavailable during dispatch search for order {}: {}", orderId, ex.getMessage());
+                scheduleRetry(orderId, 5);
+                return false;
+            }
+
+            eligibleCandidates = candidates.stream()
+                    .filter(c -> isRiderEligibleForOrder(ctx.attemptStats().get(c.riderId()), maxAttempts, cooldownSince))
+                    .toList();
+            if (!eligibleCandidates.isEmpty() || candidates.size() < limit) {
+                break;
+            }
         }
 
-        // Filter excluded riders first, then batch-load active orders for ALL candidates in 1-2 SQL queries
-        // instead of 1 query per candidate (massive speedup on cloud DBs like TiDB).
-        List<RiderLocationService.CandidateRider> eligibleCandidates = candidates.stream()
-                .filter(c -> !ctx.excludedRiders().contains(c.riderId()))
-                .toList();
+        // Batch-load active orders for ALL eligible candidates in 1-2 SQL queries (zero N+1).
         java.util.Map<Long, List<Order>> activeOrdersByRider = eligibleCandidates.isEmpty()
                 ? java.util.Map.of()
                 : loadActiveOrdersByRider(eligibleCandidates.stream()
                         .map(RiderLocationService.CandidateRider::riderId).toList());
 
-        // Rank candidates with route-aware batching + surge bonus (strictly outside SQL write locks)
+        // Rank candidates strictly by:
+        // 1. Lowest attempt count for this order (prevents starvation & A->B->A->B cycles)
+        // 2. Lowest ranking score (distance minus route-batching/surge bonus)
+        // 3. Lowest rider ID (deterministic tie-breaker)
         List<RankedCandidate> ranked = new java.util.ArrayList<>();
         for (RiderLocationService.CandidateRider candidate : eligibleCandidates) {
             List<Order> activeOrders = activeOrdersByRider.getOrDefault(candidate.riderId(), List.of());
@@ -129,20 +146,26 @@ public class DispatchService {
             if (!decision.eligible()) {
                 continue;
             }
-            ranked.add(new RankedCandidate(candidate, decision));
+            RiderAttemptStats stats = ctx.attemptStats().get(candidate.riderId());
+            int attemptCount = stats == null ? 0 : stats.attemptCount();
+            ranked.add(new RankedCandidate(candidate, decision, attemptCount));
         }
-        ranked.sort(java.util.Comparator.comparingDouble(rc -> rc.decision().rankingScore()));
+        ranked.sort(java.util.Comparator
+                .comparingInt(RankedCandidate::attemptCount)
+                .thenComparingDouble(rc -> rc.decision().rankingScore())
+                .thenComparingLong(rc -> rc.candidate().riderId()));
 
         for (RankedCandidate rc : ranked) {
             Long riderId = rc.candidate().riderId();
-            OfferAttemptResult result = tryCreateOffer(orderId, riderId, rc.decision(), surge);
+            OfferAttemptResult result = tryCreateOffer(orderId, riderId, rc.decision(), surge, maxAttempts, cooldownSeconds);
             if (result.cacheState() != null) {
                 refreshCache(result.cacheState());
             }
             if (result.status() == OfferAttemptStatus.OFFERED) {
                 lastDelayNoticeMs.remove(orderId);
-                log.info("Created offer {} for order {} -> rider {} ({} km, batched={}, detour={} km, surge={} x{}, radius={} km)",
+                log.info("Created offer {} for order {} -> rider {} (attempt={}/{}, {} km, batched={}, detour={} km, surge={} x{}, radius={} km)",
                         result.offerId(), orderId, riderId,
+                        rc.attemptCount() + 1, maxAttempts,
                         String.format("%.3f", rc.candidate().distanceKm()),
                         rc.decision().batched(), rc.decision().extraDetourKm(),
                         surge.surgeLevel(), surge.surgeRatio(), searchRadiusKm);
@@ -151,7 +174,7 @@ public class DispatchService {
             if (result.status() == OfferAttemptStatus.ORDER_NOT_ELIGIBLE) {
                 return false;
             }
-            // RIDER_FULL: refresh advisory cache already happened above; continue to next candidate
+            // RIDER_FULL / RIDER_SKIPPED: continue to next ranked candidate
         }
 
         // No eligible candidate right now; keep order durable in WAITING and retry shortly
@@ -216,7 +239,9 @@ public class DispatchService {
     private OfferAttemptResult tryCreateOffer(Long orderId,
                                               Long riderId,
                                               RouteBatchingEvaluator.BatchDecision batchDecision,
-                                              SurgeEvaluator.SurgeSnapshot surge) {
+                                              SurgeEvaluator.SurgeSnapshot surge,
+                                              int maxAttempts,
+                                              long cooldownSeconds) {
         return retryExecutor.execute("create-offer-" + orderId, () -> {
             Order order = orderRepository.findByIdForUpdate(orderId).orElse(null);
             if (order == null || order.getStatus() != OrderStatus.READY || order.getDispatchState() != DispatchState.WAITING) {
@@ -225,6 +250,13 @@ public class DispatchService {
             if (offerRepository.existsByOrderIdAndStatus(orderId, OfferStatus.PENDING)
                     || assignmentRepository.existsByOrderIdAndStatus(orderId, AssignmentStatus.ACTIVE)) {
                 return new OfferAttemptResult(OfferAttemptStatus.ORDER_NOT_ELIGIBLE, null, null);
+            }
+
+            // Revalidate attempt limit & cooldown authoritatively under the order lock
+            Instant dbNow = orderRepository.currentDatabaseTime();
+            RiderAttemptStats freshStats = loadAttemptStatsForRider(orderId, riderId);
+            if (!isRiderEligibleForOrder(freshStats, maxAttempts, dbNow.minusSeconds(cooldownSeconds))) {
+                return new OfferAttemptResult(OfferAttemptStatus.RIDER_FULL, null, null);
             }
 
             Rider rider = riderRepository.findByIdForUpdate(riderId).orElse(null);
@@ -243,7 +275,6 @@ public class DispatchService {
                 );
             }
 
-            Instant dbNow = orderRepository.currentDatabaseTime();
             Instant expiresAt = dbNow.plusSeconds(properties.getDispatch().getOfferExpirySeconds());
 
             Offer offer = new Offer();
@@ -634,10 +665,58 @@ public class DispatchService {
         return base;
     }
 
-    private record DispatchContext(Order order, double pickupLat, double pickupLng, Set<Long> excludedRiders, Instant dbNow) {
+    private Map<Long, RiderAttemptStats> loadAttemptStatsByOrder(Long orderId) {
+        List<Object[]> rows = offerRepository.findAttemptStatsByOrderId(orderId);
+        if (rows == null || rows.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, RiderAttemptStats> map = new java.util.HashMap<>(rows.size() * 2);
+        for (Object[] row : rows) {
+            if (row == null || row.length < 3 || row[0] == null) {
+                continue;
+            }
+            long riderId = ((Number) row[0]).longValue();
+            int count = row[1] == null ? 0 : ((Number) row[1]).intValue();
+            Instant lastResolvedAt = row[2] instanceof Instant inst ? inst : null;
+            map.put(riderId, new RiderAttemptStats(count, lastResolvedAt));
+        }
+        return map;
     }
 
-    private record RankedCandidate(RiderLocationService.CandidateRider candidate, RouteBatchingEvaluator.BatchDecision decision) {
+    private RiderAttemptStats loadAttemptStatsForRider(Long orderId, Long riderId) {
+        List<Object[]> rows = offerRepository.findAttemptStatsForOrderAndRider(orderId, riderId);
+        if (rows == null || rows.isEmpty() || rows.get(0) == null || rows.get(0).length < 2) {
+            return null;
+        }
+        Object[] row = rows.get(0);
+        int count = row[0] == null ? 0 : ((Number) row[0]).intValue();
+        if (count <= 0) {
+            return null;
+        }
+        Instant lastResolvedAt = row[1] instanceof Instant inst ? inst : null;
+        return new RiderAttemptStats(count, lastResolvedAt);
+    }
+
+    private boolean isRiderEligibleForOrder(RiderAttemptStats stats, int maxAttempts, Instant cooldownSince) {
+        if (stats == null || stats.attemptCount() == 0) {
+            return true;
+        }
+        if (stats.attemptCount() >= maxAttempts) {
+            return false;
+        }
+        return stats.lastResolvedAt() == null || !stats.lastResolvedAt().isAfter(cooldownSince);
+    }
+
+    private record RiderAttemptStats(int attemptCount, Instant lastResolvedAt) {
+    }
+
+    private record DispatchContext(Order order, double pickupLat, double pickupLng,
+                                   Map<Long, RiderAttemptStats> attemptStats, Instant dbNow) {
+    }
+
+    private record RankedCandidate(RiderLocationService.CandidateRider candidate,
+                                   RouteBatchingEvaluator.BatchDecision decision,
+                                   int attemptCount) {
     }
 
     private record RiderCacheState(Long riderId, int capacity, int occupied, int reserved) {

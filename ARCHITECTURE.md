@@ -128,6 +128,11 @@ Managed by [`V1__initial_schema.sql`](src/main/resources/db/migration/V1__initia
 ## 5. Dispatch, Radius Expansion & Auto-Refund Policy
 
 - **Pre-order serviceability (`GET /api/orders/serviceability`):** Reports distance, nearby free riders, total online riders, surge level, and ETA (`AVAILABLE`, `HIGH_DEMAND_BUSY`, `NO_RIDERS_ONLINE`, `OUT_OF_RANGE`). Enforcement on `POST /api/orders` defaults to `SERVICEABILITY_ENFORCE_ON_ORDER=false` so automated tests placing orders before rider pings (or checking idempotency/webhooks independently) are never blocked.
+- **Fair attempt-based rider selection (anti-starvation & anti-cycle):**
+  - Uses MySQL `offers` as the authoritative source of attempts via a single grouped query (`SELECT rider_id, COUNT(*), MAX(resolved_at) FROM offers WHERE order_id = ? GROUP BY rider_id`), leveraging the existing `ix_order_attempts (order_id, rider_id, created_at)` index.
+  - Excludes riders who reached `DISPATCH_MAX_OFFERS_PER_RIDER_PER_ORDER` (`2`) for that order, or whose post-expiry cooldown (`DISPATCH_EXCLUSION_WINDOW_SECONDS = 60s`, measured from `resolved_at`) has not expired yet.
+  - Ranks eligible riders by `(attempt_count ASC, ranking_score ASC, rider_id ASC)` — preserving route-aware batching and surge bonuses within the same attempt tier while guaranteeing unattempted/newly-online riders (`attempt_count = 0`) get priority over previously attempted riders.
+  - Expands Redis candidate limit once (`50 → 200`) if all 50 nearest riders are exhausted/on cooldown, and revalidates attempt count & cooldown under the MySQL `order` pessimistic lock inside `tryCreateOffer(...)`.
 - **Progressive search radius:**
   - `0–4s`: `2.0 km` *(starts wider under surge: `3.0 km` MODERATE, `4.0 km` HIGH)*
   - `5–11s`: `4.0 km`
@@ -173,3 +178,4 @@ Built as a lightweight static SPA ([`index.html`](src/main/resources/static/inde
 - **Cloudflare Worker `error code: 1010` on default `Python-urllib`:** Added an explicit `User-Agent` header (`TomatoSimulator/1.0`) in [`scripts/simulator.py`](scripts/simulator.py).
 - **AI support missing ETA & stray quotation marks:** Triggered demo AI checks after `PICKED_UP` (when live rider GPS & ETA exist) as well as `READY`/`CANCELLED`, guarded `msg.path("content")` against `isMissingNode()`, tightened the system prompt, and added `cleanAnswer(...)` + `formatEta(...)`.
 - **Zero-rider demo testing:** Removed the minimum `1`-rider clamp in `DemoService` and `index.html`, added live DB watching for `NoRiderRefundService`, and broadcast live `DISPATCH_DELAY_NOTICE` events once max radius (`10 km`) is reached.
+- **Offer cycle (`A → B → A → B`) & rider starvation:** Replaced the `60s` `created_at` cooldown exclusion with fair attempt-based selection (`(attempt_count, ranking_score, rider_id)`), `resolved_at`-based `60s` cooldown, `max_offers_per_rider_per_order = 2`, dynamic `50 → 200` candidate expansion, and revalidation under the `order` row lock — zero schema/table migrations needed.
